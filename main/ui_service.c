@@ -8,7 +8,8 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
-#include "led_strip.h"
+#include "freertos/task.h"
+#include "ws2812.h"
 
 #include "app_config.h"
 #include "app_types.h"
@@ -22,6 +23,9 @@ static const char *TAG = "ui";
 #define INVALID_SPIN_MIN_CHANGE_US 550000ULL
 #define INVALID_SPIN_MAX_CHANGE_US 1500000ULL
 #define INVALID_SPIN_MAX_DELTA_SECONDS 0.25f
+#define LED_RETRY_US 1000000LL
+#define OLED_REFRESH_US 200000LL
+#define OLED_REPROBE_US 5000000LL
 
 typedef struct {
     bool active;
@@ -111,70 +115,6 @@ static uint8_t update_invalid_spin(invalid_spin_t *spin)
     return frame_for_angle(spin->angle_degrees);
 }
 
-static uint8_t apply_brightness(uint8_t component)
-{
-    return (uint8_t)(((uint16_t)component *
-                      APP_WS2812_BRIGHTNESS_PERCENT + 50U) / 100U);
-}
-
-static led_strip_handle_t create_led_strip(void)
-{
-    /* The frame table already contains the reverse physical order required by
-     * the installed matrix, so the driver only has to emit linear LED indices. */
-    const led_strip_config_t strip_config = {
-        .strip_gpio_num = APP_WS2812_GPIO,
-        .max_leds = COMPASS_LED_COUNT,
-        .led_model = LED_MODEL_WS2812,
-        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
-        .flags = {
-            .invert_out = false,
-        },
-    };
-    const led_strip_rmt_config_t rmt_config = {
-        .clk_src = RMT_CLK_SRC_DEFAULT,
-        .resolution_hz = APP_WS2812_RMT_RESOLUTION_HZ,
-        .mem_block_symbols = 0,
-        .flags = {
-            .with_dma = false,
-        },
-    };
-
-    led_strip_handle_t strip = NULL;
-    esp_err_t err = led_strip_new_rmt_device(&strip_config, &rmt_config,
-                                              &strip);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "WS2812 initialization failed: %s",
-                 esp_err_to_name(err));
-        return NULL;
-    }
-    (void)led_strip_clear(strip);
-    ESP_LOGI(TAG, "WS2812 ready: GPIO%d, %u LEDs, brightness=%u%%",
-             (int)APP_WS2812_GPIO, (unsigned)COMPASS_LED_COUNT,
-             (unsigned)APP_WS2812_BRIGHTNESS_PERCENT);
-    return strip;
-}
-
-static esp_err_t show_frame(led_strip_handle_t strip, uint8_t status)
-{
-    /* Apply a global brightness limit before writing the precomputed RGB frame. */
-    if (strip == NULL || status == 0U || status > COMPASS_FRAME_COUNT) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    const uint32_t *frame = COMPASS_LED_FRAMES[status - 1U];
-    for (uint32_t led = 0U; led < COMPASS_LED_COUNT; ++led) {
-        const uint32_t color = frame[led];
-        const uint8_t red = apply_brightness((uint8_t)(color >> 16));
-        const uint8_t green = apply_brightness((uint8_t)(color >> 8));
-        const uint8_t blue = apply_brightness((uint8_t)color);
-        esp_err_t err = led_strip_set_pixel(strip, led, red, green, blue);
-        if (err != ESP_OK) {
-            return err;
-        }
-    }
-    return led_strip_refresh(strip);
-}
-
 static esp_err_t render_oled(oled_display_t *display,
                              const ui_snapshot_t *snapshot)
 {
@@ -221,27 +161,24 @@ static esp_err_t render_oled(oled_display_t *display,
         return err;
     }
 
-    if (snapshot->calibration_valid) {
+    if (snapshot->calibration_verified_this_boot) {
         const unsigned long age = snapshot->calibration_age_s > 999999U
                                       ? 999999UL
                                       : (unsigned long)snapshot->calibration_age_s;
         (void)snprintf(line, sizeof(line), "calibrated(%lus)", age);
     } else {
-        (void)snprintf(line, sizeof(line), "calibrating(%u%%)",
-                       (unsigned)snapshot->calibration_coverage_percent);
+        unsigned progress = snapshot->calibration_coverage_percent;
+        unsigned turn = progress >= 50U ? 2U : 1U;
+        unsigned turn_percent = progress >= 100U ? 100U : 2U * (progress % 50U);
+        (void)snprintf(line, sizeof(line), "%s: turn %u/2 %u%%",
+                       snapshot->calibration_valid ? "saved" : "level",
+                       turn, turn_percent);
     }
-    err = oled_display_draw_text(display, 2, 54, line, 1, true);
-    if (err != ESP_OK) {
-        return err;
-    }
-    return oled_display_flush(display);
+    return oled_display_draw_text(display, 2, 54, line, 1, true);
 }
 
 void ui_service_task(void *argument)
 {
-    /* Lowest interactive UI priority.  WS2812 updates are non-blocking from
-     * navigation's perspective; OLED transactions take the shared I2C mutex
-     * only for a bounded 100 ms and are rate-limited to 5 Hz. */
     ui_task_config_t *config = (ui_task_config_t *)argument;
     if (config == NULL || config->snapshot_queue == NULL ||
         config->i2c_mutex == NULL) {
@@ -250,14 +187,23 @@ void ui_service_task(void *argument)
         return;
     }
 
-    led_strip_handle_t strip = create_led_strip();
+    esp_err_t led_err = ws2812_init();
+    bool led_active = led_err == ESP_OK;
+    if (led_active) {
+        led_err = ws2812_show_frame(0);
+        led_active = led_err != ESP_ERR_INVALID_STATE;
+    }
+    if (led_err != ESP_OK) {
+        ESP_LOGW(TAG, "WS2812 startup: %s", esp_err_to_name(led_err));
+    }
     oled_display_t *display = config->display;
     ui_snapshot_t snapshot = {
         .mode = APP_DEFAULT_MODE,
     };
     invalid_spin_t spin = {0};
     uint8_t last_frame = 0U;
-    int64_t last_oled_update_us = 0;
+    int64_t next_led_attempt_us = 0;
+    int64_t next_oled_update_us = display ? 0 : esp_timer_get_time() + OLED_REPROBE_US;
     unsigned oled_failures = 0U;
 
     while (true) {
@@ -273,32 +219,40 @@ void ui_service_task(void *argument)
         } else {
             spin.active = false;
         }
-        if (strip != NULL && frame != last_frame) {
-            const esp_err_t err = show_frame(strip, frame);
-            if (err != ESP_OK) {
-                ESP_LOGW(TAG, "WS2812 update failed: %s",
-                         esp_err_to_name(err));
-            } else {
+        const int64_t now_us = esp_timer_get_time();
+        if (led_active && frame != last_frame && now_us >= next_led_attempt_us) {
+            esp_err_t err = ws2812_show_frame(frame);
+            if (err == ESP_OK) {
                 last_frame = frame;
+            } else {
+                last_frame = 0;
+                led_active = err != ESP_ERR_INVALID_STATE;
+                next_led_attempt_us = now_us + LED_RETRY_US;
+                ESP_LOGW(TAG, "WS2812 update failed: %s", esp_err_to_name(err));
             }
         }
 
-        const int64_t now_us = esp_timer_get_time();
-        if (display != NULL &&
-            now_us - last_oled_update_us >= 200000LL) {
-            if (xSemaphoreTake(config->i2c_mutex,
-                               pdMS_TO_TICKS(100)) == pdTRUE) {
-                const esp_err_t err = render_oled(display, &snapshot);
-                xSemaphoreGive(config->i2c_mutex);
-                if (err != ESP_OK) {
-                    oled_failures++;
-                    ESP_LOGW(TAG, "OLED update failed (%u): %s",
-                             oled_failures, esp_err_to_name(err));
-                } else {
-                    oled_failures = 0U;
-                }
-            }
-            last_oled_update_us = now_us;
+        if (now_us < next_oled_update_us) {
+            continue;
         }
+        /* Prepare pixels before taking the bus shared with the compass. */
+        if (display && render_oled(display, &snapshot) != ESP_OK) {
+            next_oled_update_us = now_us + OLED_REFRESH_US;
+            continue;
+        }
+        if (xSemaphoreTake(config->i2c_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+            if (!display) {
+                display = oled_display_create();
+            } else if (oled_display_flush(display) == ESP_OK) {
+                oled_failures = 0;
+            } else if (++oled_failures >= 3U) {
+                ESP_LOGW(TAG, "OLED offline; scheduling a new probe");
+                oled_display_destroy(display);
+                display = NULL;
+                oled_failures = 0;
+            }
+            xSemaphoreGive(config->i2c_mutex);
+        }
+        next_oled_update_us = esp_timer_get_time() + (display ? OLED_REFRESH_US : OLED_REPROBE_US);
     }
 }

@@ -1,0 +1,8 @@
+menu "Minecraft Compass"
+    config COMPASS_CALIBRATION_TRACE
+        bool "Log raw calibration samples for offline replay"
+        default n
+        help
+            Emit CALCSV,timestamp_us,x_mg,y_mg,z_mg on the console from the
+            calibration task. Enable this for a diagnostic recording.
+endmenu

@@ -88,7 +88,7 @@
   <script>
     'use strict';
     const $=id=>document.getElementById(id);
-    const slots={target:{url:'/api/v1/target',label:'Target',edits:0},fence1:{url:'/api/v1/fence/1',label:'围栏 1',edits:0},fence2:{url:'/api/v1/fence/2',label:'围栏 2',edits:0}};
+    const slots={target:{url:'/api/v1/target',label:'Target'},fence1:{url:'/api/v1/fence/1',label:'围栏 1'},fence2:{url:'/api/v1/fence/2',label:'围栏 2'}};
     const bytes=text=>new TextEncoder().encode(text).length;
     const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
     const finite=(value,min,max)=>typeof value==='number'&&Number.isFinite(value)&&value>=min&&value<=max;
@@ -175,12 +175,13 @@
       $(slot+'-json').value=fillImport?JSON.stringify(feature,null,2):'';preview(slot);
       if(slot==='target'){$('target-name').value=feature.properties?.name||'';const point=feature.geometry?.coordinates;$('target-lon').value=point?point[0]:'';$('target-lat').value=point?point[1]:'';}
     }
-    function edited(slot){slots[slot].edits++;note(slot,'有待应用的修改。');}
+    function edited(slot){slots[slot].dirty=true;note(slot,'有待应用的修改。');}
     for(const slot of Object.keys(slots)){let timer;$(slot+'-json').addEventListener('input',()=>{edited(slot);clearTimeout(timer);timer=setTimeout(()=>preview(slot),180);});}
     for(const id of ['target-name','target-lon','target-lat'])$(id).addEventListener('input',()=>{$(id).removeAttribute('aria-invalid');edited('target');});
     const errorMessages={LEGACY_CRS:'设备保存的是旧 GCJ02 配置，请重新输入 WGS84 坐标或粘贴 WGS84 GeoJSON。',NVS_WRITE:'设备未能保存配置，原配置继续生效，请稍后重试。',JSON_DUPLICATE_FIELD:'JSON 含重复字段，请修改后重试。',DUPLICATE_VERTEX:'围栏包含重复顶点（或精度取整后重合），请修改后重试。',POLYGON_SELF_INTERSECTION:'围栏边线相交，请在地图网站调整轮廓。',POLYGON_AREA:'围栏面积为零，请重新绘制。',BODY_SIZE:'GeoJSON 太长，请精简到 3072 字节以内。',GEOJSON_CRS:'请使用已经转换为 WGS84 的 GeoJSON。',JSON_SYNTAX:'JSON 内容无效，或嵌套过深，请重新导出。',ORIGIN_REJECTED:'请连接设备热点，并通过 http://192.168.4.1 打开页面。'};
-    // Serialize requests for the ESP32's single HTTP worker. Polling updates
-    // status only; it never overwrites unsaved user input.
+    // A reboot can reuse a revision number seen before the connection dropped.
+    function invalidateRevisions(){for(const slot of Object.values(slots))delete slot.revision;}
+    // Serialize requests for the ESP32's single HTTP worker.
     function api(url,options={}){
       const task=requestTail.then(async()=>{
         const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
@@ -188,19 +189,32 @@
           const response=await fetch(url,{cache:'no-store',...options,signal:controller.signal});let data;
           try{data=await response.json();}catch{throw new Error(options.method==='PUT'?'设备返回内容异常，保存结果未确认。请刷新确认。':'设备返回了无法读取的内容。');}
           connected(true);
-          if(!response.ok||data.ok===false){const e=data.error||{};throw new Error(errorMessages[e.code]||((e.path?e.path+'：':'')+(e.message||'设备拒绝了此配置。')));}
+          if(!response.ok||data.ok===false){const e=data.error||{};const error=new Error(errorMessages[e.code]||((e.path?e.path+'：':'')+(e.message||'设备拒绝了此配置。')));error.code=e.code;throw error;}
           return data;
         }catch(error){
-          if(error.name==='AbortError'||error instanceof TypeError){connected(false);throw new Error(options.method==='PUT'?'应用结果未确认，设备可能已经保存。请检查 Wi-Fi 后刷新确认。':'连接失败，请确认已连接设备热点。');}
+          if(error.name==='AbortError'||error instanceof TypeError){connected(false);invalidateRevisions();throw new Error(options.method==='PUT'?'应用结果未确认，设备可能已经保存。请检查 Wi-Fi 后刷新确认。':'连接失败，请确认已连接设备热点。');}
           throw error;
         }finally{clearTimeout(timer);}
       });requestTail=task.catch(()=>{});return task;
     }
-    async function loadSlot(slot){
-      try{const feature=await api(slots[slot].url),info=validate(slot,feature);$(slot+'-current').textContent=summary(info);
-        // A delayed initial GET must not erase a draft that was already typed.
-        if(slots[slot].edits===0)populate(slot,feature,false);
-      }catch(error){$(slot+'-current').textContent='暂未读取到当前配置';if(slots[slot].edits===0)note(slot,error.message,'error');}
+    async function loadSlot(slot,revision){
+      const state=slots[slot];
+      try{
+        const feature=await api(state.url);
+        $(slot+'-current').textContent=summary(validate(slot,feature));
+        if(!state.dirty){
+          populate(slot,feature,$(slot+'-json').value!=='');
+          if(state.readError===$(slot+'-message').textContent)note(slot,'');
+        }
+        state.readError=null;
+        state.revision=revision;
+      }catch(error){
+        $(slot+'-current').textContent='暂未读取到当前配置';
+        state.readError=error.message;
+        if(!state.dirty)note(slot,error.message,'error');
+        // Re-reading a legacy slot only helps after another client replaces it.
+        if(error.code==='LEGACY_CRS')state.revision=revision;
+      }
     }
     async function save(slot,manual){
       if(saving)return;
@@ -211,7 +225,7 @@
         // Keep pasted text verbatim: re-stringifying JSON.parse's result would
         // hide duplicate keys that the firmware must be able to reject.
         const feature=await api(slots[slot].url,{method:'PUT',headers:{'Content-Type':'application/geo+json'},body:raw});
-        const info=validate(slot,feature);$(slot+'-current').textContent=summary(info);populate(slot,feature);note(slot,'已应用，断电重启后仍有效。','success');void loadStatus();
+        const info=validate(slot,feature);$(slot+'-current').textContent=summary(info);slots[slot].dirty=false;populate(slot,feature);note(slot,'已应用，断电重启后仍有效。','success');
       }catch(error){note(slot,error.message,'error');}
       finally{saving=false;controls.forEach(el=>el.disabled=false);buttons.forEach(button=>button.textContent=button.dataset.label);}
     }
@@ -221,11 +235,14 @@
       try{const s=await api('/api/v1/status');$('ssid').textContent=s.ssid||'设备热点';badge('gps-status',s.gpsValid?'GPS 已定位':'GPS 等待定位',s.gpsValid?'good':'');
         const names={unconfigured:'未配置',disabled:'已禁用',inside:'围栏内',outside:'围栏外',unknown:'等待定位'};
         for(const f of s.fences||[])if(f.id==='fence1'||f.id==='fence2')badge(f.id+'-status',names[f.state]||'状态未知',f.state==='inside'?'good':f.state==='outside'?'bad':'');
-      }catch{badge('gps-status','状态暂不可用');for(const slot of ['fence1','fence2'])badge(slot+'-status','状态暂不可用');}
+        if(!Number.isSafeInteger(s.revision))throw new Error('设备状态缺少配置版本');
+        for(const slot of Object.keys(slots)){
+          if(slots[slot].revision!==s.revision)await loadSlot(slot,s.revision);
+        }
+      }catch{invalidateRevisions();badge('gps-status','状态暂不可用');for(const slot of ['fence1','fence2'])badge(slot+'-status','状态暂不可用');}
     }
     async function poll(){if(!document.hidden&&!saving)await loadStatus();setTimeout(poll,5000);}
-    async function start(){await loadStatus();for(const slot of Object.keys(slots))await loadSlot(slot);setTimeout(poll,5000);}
-    start();
+    poll();
   </script>
 </body>
 </html>

@@ -23,6 +23,7 @@
 #include "config_portal.h"
 #include "geo_config.h"
 #include "gps_service.h"
+#include "navigation.h"
 #include "oled_display.h"
 #include "ui_service.h"
 
@@ -50,31 +51,6 @@ typedef struct {
 } app_context_t;
 
 static app_context_t s_app;
-
-static float normalize_degrees(float degrees)
-{
-    degrees = fmodf(degrees, 360.0f);
-    if (degrees < 0.0f) {
-        degrees += 360.0f;
-    }
-    return degrees;
-}
-
-static float target_bearing_degrees(float latitude_1, float longitude_1,
-                                    float latitude_2, float longitude_2)
-{
-    /* Initial great-circle bearing, measured clockwise from true north. */
-    const float degrees_to_radians = (float)M_PI / 180.0f;
-    const float latitude_1_rad = latitude_1 * degrees_to_radians;
-    const float latitude_2_rad = latitude_2 * degrees_to_radians;
-    const float longitude_delta =
-        (longitude_2 - longitude_1) * degrees_to_radians;
-    const float y = sinf(longitude_delta) * cosf(latitude_2_rad);
-    const float x = cosf(latitude_1_rad) * sinf(latitude_2_rad) -
-                    sinf(latitude_1_rad) * cosf(latitude_2_rad) *
-                        cosf(longitude_delta);
-    return normalize_degrees(atan2f(y, x) * 180.0f / (float)M_PI);
-}
 
 static uint8_t quantize_with_hysteresis(float relative_angle,
                                         uint8_t current_status)
@@ -144,6 +120,7 @@ static void magnetometer_task(void *argument)
     app_context_t *app = (app_context_t *)argument;
     TickType_t next_wake = xTaskGetTickCount();
     int64_t last_retry_us = 0;
+    int64_t last_conversion_us = esp_timer_get_time();
     unsigned consecutive_failures = 0U;
 
     while (true) {
@@ -160,6 +137,7 @@ static void magnetometer_task(void *argument)
                              esp_err_to_name(err));
                 } else {
                     consecutive_failures = 0U;
+                    last_conversion_us = esp_timer_get_time();
                 }
             }
         }
@@ -168,21 +146,16 @@ static void magnetometer_task(void *argument)
             xSemaphoreTake(app->i2c_mutex,
                            pdMS_TO_TICKS(100)) == pdTRUE) {
             hmc5883l_data_t data;
-            const esp_err_t err = hmc5883l_get_data(&app->magnetometer,
-                                                     &data);
+            bool ready = false;
+            esp_err_t err = hmc5883l_data_is_ready(&app->magnetometer, &ready);
+            const mag_conversion_state_t conversion = magnetometer_conversion_state(
+                ready, esp_timer_get_time(), last_conversion_us);
+            if (err == ESP_OK && conversion == MAG_CONVERSION_READY) {
+                err = hmc5883l_get_data(&app->magnetometer, &data);
+            }
             xSemaphoreGive(app->i2c_mutex);
-            if (err == ESP_OK && magnetometer_sample_is_valid(&data)) {
-                const mag_sample_t sample = {
-                    .x_mg = data.x,
-                    .y_mg = data.y,
-                    .z_mg = data.z,
-                    .timestamp_us = esp_timer_get_time(),
-                };
-                xQueueOverwrite(app->magnetometer_navigation_queue, &sample);
-                (void)xQueueSend(app->magnetometer_calibration_queue,
-                                 &sample, 0);
-                consecutive_failures = 0U;
-            } else {
+            if (err != ESP_OK || (conversion == MAG_CONVERSION_READY &&
+                                  !magnetometer_sample_is_valid(&data))) {
                 consecutive_failures++;
                 if (consecutive_failures == 1U ||
                     (consecutive_failures % 50U) == 0U) {
@@ -193,11 +166,32 @@ static void magnetometer_task(void *argument)
                 if (consecutive_failures >= 5U) {
                     app->magnetometer_configured = false;
                 }
+            } else if (conversion == MAG_CONVERSION_STALLED) {
+                /* A peripheral-only reset can stop conversions while leaving
+                 * the previous measurement readable over I2C. */
+                app->magnetometer_configured = false;
+                ESP_LOGW(TAG, "HMC5883L conversion timed out; reconfiguring");
+            } else if (conversion == MAG_CONVERSION_READY) {
+                last_conversion_us = esp_timer_get_time();
+                const mag_sample_t sample = {
+                    .x_mg = data.x,
+                    .y_mg = data.y,
+                    .z_mg = data.z,
+                    .timestamp_us = last_conversion_us,
+                };
+                xQueueOverwrite(app->magnetometer_navigation_queue, &sample);
+                (void)xQueueSend(app->magnetometer_calibration_queue,
+                                 &sample, 0);
+                consecutive_failures = 0U;
             }
         }
 
-        vTaskDelayUntil(&next_wake,
-                        pdMS_TO_TICKS(APP_MAG_SAMPLE_PERIOD_MS));
+        /* Restart the schedule after a bus timeout instead of replaying
+         * every missed poll at the acquisition task's high priority. */
+        if (xTaskDelayUntil(&next_wake,
+                            pdMS_TO_TICKS(APP_MAG_SAMPLE_PERIOD_MS)) == pdFALSE) {
+            next_wake = xTaskGetTickCount();
+        }
     }
 }
 
@@ -254,9 +248,7 @@ static void navigation_task(void *argument)
     gps_fix_t latest_gps = {0};
     app_mode_t mode = APP_DEFAULT_MODE;
     bool have_magnetometer = false;
-    bool filter_initialized = false;
-    float filtered_cosine = 1.0f;
-    float filtered_sine = 0.0f;
+    heading_filter_t filter = {0};
     float heading_degrees = 0.0f;
     uint8_t current_status = 0U;
     geo_fence_state_t previous_fence_states[GEO_FENCE_COUNT] = {0};
@@ -267,12 +259,12 @@ static void navigation_task(void *argument)
         const bool new_sample =
             xQueueReceive(app->magnetometer_navigation_queue, &sample,
                           pdMS_TO_TICKS(50)) == pdTRUE;
+        calibration_snapshot_t calibration;
+        calibration_manager_get(&app->calibration, &calibration);
         if (new_sample) {
             latest_magnetometer = sample;
             have_magnetometer = true;
 
-            calibration_snapshot_t calibration;
-            calibration_manager_get(&app->calibration, &calibration);
             float corrected_x = 0.0f;
             float corrected_y = 0.0f;
             calibration_apply(&calibration,
@@ -284,38 +276,18 @@ static void navigation_task(void *argument)
              * declination so APP_SENSOR_ANGLE_OFFSET_DEG is the first knob. */
             float heading = atan2f(corrected_x, -corrected_y) *
                             180.0f / (float)M_PI;
-            heading = normalize_degrees(
+            heading = compass_angle_normalize(
                 heading + APP_SENSOR_ANGLE_OFFSET_DEG +
                 APP_MAGNETIC_DECLINATION_DEG);
-            const float heading_radians = heading * (float)M_PI / 180.0f;
-            const float sample_cosine = cosf(heading_radians);
-            const float sample_sine = sinf(heading_radians);
-            if (!filter_initialized) {
-                filtered_cosine = sample_cosine;
-                filtered_sine = sample_sine;
-                filter_initialized = true;
-            } else {
-                filtered_cosine += APP_HEADING_FILTER_ALPHA *
-                                   (sample_cosine - filtered_cosine);
-                filtered_sine += APP_HEADING_FILTER_ALPHA *
-                                 (sample_sine - filtered_sine);
-                const float norm = hypotf(filtered_cosine, filtered_sine);
-                if (norm > 1e-6f) {
-                    filtered_cosine /= norm;
-                    filtered_sine /= norm;
-                }
-            }
-            heading_degrees = normalize_degrees(
-                atan2f(filtered_sine, filtered_cosine) *
-                180.0f / (float)M_PI);
+            heading_degrees = heading_filter_update(&filter, heading,
+                                                    sample.timestamp_us);
         }
 
         (void)xQueuePeek(app->gps_queue, &latest_gps, 0);
         (void)xQueuePeek(app->mode_queue, &mode, 0);
         const int64_t now_us = esp_timer_get_time();
         const bool magnetometer_valid = have_magnetometer &&
-            now_us - latest_magnetometer.timestamp_us <=
-                APP_MAG_STALE_AFTER_US;
+            magnetometer_sample_is_recent(now_us, latest_magnetometer.timestamp_us);
         const bool gps_valid = latest_gps.valid &&
             now_us - latest_gps.last_fix_us <= APP_GPS_FIX_MAX_AGE_US;
 
@@ -360,20 +332,18 @@ static void navigation_task(void *argument)
             current_status = 0U;
         } else if (mode == APP_MODE_NORTH) {
             current_status = quantize_with_hysteresis(
-                normalize_degrees(-heading_degrees), current_status);
+                -heading_degrees, current_status);
         } else if (target_resolved) {
-            bearing = target_bearing_degrees(
-                (float)origin_latitude, (float)origin_longitude,
-                (float)target_latitude, (float)target_longitude);
+            bearing = (float)target_bearing_degrees(
+                origin_latitude, origin_longitude,
+                target_latitude, target_longitude);
             current_status = quantize_with_hysteresis(
-                normalize_degrees(bearing - heading_degrees),
+                bearing - heading_degrees,
                 current_status);
         } else {
             current_status = 0U;
         }
 
-        calibration_snapshot_t calibration;
-        calibration_manager_get(&app->calibration, &calibration);
         const uint32_t age_seconds = calibration.valid &&
                                      now_us >= calibration.applied_at_us
             ? (uint32_t)((now_us - calibration.applied_at_us) / 1000000LL)
@@ -385,13 +355,10 @@ static void navigation_task(void *argument)
             .gps_fix_valid = gps_valid,
             .target_config_valid = target_config_valid,
             .calibration_valid = calibration.valid,
+            .calibration_verified_this_boot = calibration.verified_this_boot,
             .heading_deg = heading_degrees,
             .target_bearing_deg = bearing,
-            .calibration_confidence = calibration.valid
-                ? calibration.data.confidence
-                : calibration.latest_fit_confidence,
             .calibration_age_s = age_seconds,
-            .calibration_samples = calibration.collected_samples,
             .calibration_coverage_percent = calibration.coverage_percent,
         };
         xQueueOverwrite(app->ui_queue, &ui);
@@ -408,9 +375,7 @@ static void require_task(BaseType_t result, const char *name)
 
 void app_main(void)
 {
-    /* Startup tolerates missing peripherals and never erases NVS as recovery.
-     * The only intentional wait is the short WiFi-credential splash before the
-     * worker tasks start; afterwards each service retries/refreshes itself. */
+    /* Load saved state and initialize peripherals before starting workers. */
     memset(&s_app, 0, sizeof(s_app));
 
     esp_err_t nvs_err = nvs_flash_init();
@@ -464,9 +429,7 @@ void app_main(void)
                  esp_err_to_name(gps_err));
     }
 
-    /* The local configuration page is deliberately self-contained: clients
-     * connect directly to the WPA2 SoftAP and no cloud/CDN is required. The
-     * random password is persisted separately from compass calibration data. */
+    /* Serve the embedded configuration page over the local WPA2 SoftAP. */
     s_app.portal_config.geo_manager = &s_app.geo_config;
     s_app.portal_config.gps_queue = s_app.gps_queue;
     char ap_ssid[33] = {0};

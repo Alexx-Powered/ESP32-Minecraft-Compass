@@ -86,28 +86,6 @@ static esp_err_t send_json_error(httpd_req_t *request,
     return err;
 }
 
-static esp_err_t send_json_body_error(httpd_req_t *request, esp_err_t error)
-{
-    switch (error) {
-        case ESP_ERR_TIMEOUT:
-            return send_json_error(request, "408 Request Timeout",
-                                   "BODY_TIMEOUT", "$",
-                                   "Request body receive timed out");
-        case ESP_ERR_INVALID_SIZE:
-            return send_json_error(request, "413 Payload Too Large",
-                                   "BODY_SIZE", "$",
-                                   "Request body must contain at most 3072 bytes");
-        case ESP_ERR_NO_MEM:
-            return send_json_error(request, "500 Internal Server Error",
-                                   "NO_MEMORY", "$",
-                                   "Unable to allocate request body");
-        default:
-            return send_json_error(request, "400 Bad Request",
-                                   "BODY_RECEIVE", "$",
-                                   "Request body could not be received");
-    }
-}
-
 static esp_err_t send_json(httpd_req_t *request, const char *json)
 {
     httpd_resp_set_type(request, "application/json; charset=utf-8");
@@ -278,33 +256,52 @@ static esp_err_t fence2_get_handler(httpd_req_t *request)
     return fence_get(request, 1U);
 }
 
-static bool validate_write_request(httpd_req_t *request)
+static esp_err_t reject_unread_request(httpd_req_t *request, const char *status,
+                                       const char *code, const char *message)
+{
+    httpd_resp_set_hdr(request, "Connection", "close");
+    (void)send_json_error(request, status, code, "$", message);
+    /* ESP-IDF drains the remaining body on the HTTP worker after ESP_OK. */
+    return ESP_FAIL;
+}
+
+static esp_err_t receive_write_request(httpd_req_t *request, char **body,
+                                       size_t *body_length)
 {
     if (!request_origin_is_allowed(request)) {
-        (void)send_json_error(request, "403 Forbidden", "ORIGIN_REJECTED",
-                              "$", "Request origin is not allowed");
-        return false;
+        return reject_unread_request(request, "403 Forbidden", "ORIGIN_REJECTED",
+                                     "Request origin is not allowed");
     }
     if (!request_content_type_is_json(request)) {
-        (void)send_json_error(request, "415 Unsupported Media Type",
-                              "CONTENT_TYPE", "$",
-                              "Content-Type must be application/geo+json or application/json");
-        return false;
+        return reject_unread_request(request, "415 Unsupported Media Type",
+                                     "CONTENT_TYPE",
+                                     "Content-Type must be application/geo+json or application/json");
     }
-    return true;
+    switch (receive_json_body(request, body, body_length)) {
+        case ESP_OK:
+            return ESP_OK;
+        case ESP_ERR_TIMEOUT:
+            return reject_unread_request(request, "408 Request Timeout",
+                                         "BODY_TIMEOUT", "Request body receive timed out");
+        case ESP_ERR_INVALID_SIZE:
+            return reject_unread_request(request, "413 Payload Too Large", "BODY_SIZE",
+                                         "Request body must contain 1 to 3072 bytes");
+        case ESP_ERR_NO_MEM:
+            return reject_unread_request(request, "500 Internal Server Error",
+                                         "NO_MEMORY", "Unable to allocate request body");
+        default:
+            return reject_unread_request(request, "400 Bad Request", "BODY_RECEIVE",
+                                         "Request body could not be received");
+    }
 }
 
 static esp_err_t target_put_handler(httpd_req_t *request)
 {
-    if (!validate_write_request(request)) {
-        return ESP_OK;
-    }
-    esp_err_t err;
     char *body = NULL;
     size_t body_length = 0U;
-    err = receive_json_body(request, &body, &body_length);
+    esp_err_t err = receive_write_request(request, &body, &body_length);
     if (err != ESP_OK) {
-        return send_json_body_error(request, err);
+        return err;
     }
 
     geo_target_config_t target;
@@ -339,15 +336,11 @@ static esp_err_t target_put_handler(httpd_req_t *request)
 
 static esp_err_t fence_put(httpd_req_t *request, size_t fence_index)
 {
-    if (!validate_write_request(request)) {
-        return ESP_OK;
-    }
-    esp_err_t err;
     char *body = NULL;
     size_t body_length = 0U;
-    err = receive_json_body(request, &body, &body_length);
+    esp_err_t err = receive_write_request(request, &body, &body_length);
     if (err != ESP_OK) {
-        return send_json_body_error(request, err);
+        return err;
     }
 
     geo_fence_config_t fence;
@@ -445,19 +438,41 @@ static esp_err_t status_get_handler(httpd_req_t *request)
     return err;
 }
 
-static esp_err_t not_found_handler(httpd_req_t *request,
-                                   httpd_err_code_t error)
+static esp_err_t redirect_to_root(httpd_req_t *request)
 {
-    (void)error;
     httpd_resp_set_status(request, "303 See Other");
     httpd_resp_set_hdr(request, "Location", "/");
     set_no_store_headers(request);
     return httpd_resp_sendstr(request, "Open /");
 }
 
+/* Read routes and the captive-portal redirect never consume a body. Keep
+ * HTTPD from draining one on its single worker after a successful reply. */
+static esp_err_t serve_without_body(httpd_req_t *request,
+                                    esp_err_t (*handler)(httpd_req_t *))
+{
+    if (request->content_len != 0U) {
+        return reject_unread_request(request, "400 Bad Request", "UNEXPECTED_BODY",
+                                     "This endpoint does not accept a request body");
+    }
+    return handler(request);
+}
+
+static esp_err_t get_without_body(httpd_req_t *request)
+{
+    const httpd_uri_t *route = request->user_ctx;
+    return serve_without_body(request, route->handler);
+}
+
+static esp_err_t not_found_handler(httpd_req_t *request, httpd_err_code_t error)
+{
+    (void)error;
+    return serve_without_body(request, redirect_to_root);
+}
+
 static esp_err_t register_http_handlers(void)
 {
-    const httpd_uri_t handlers[] = {
+    static const httpd_uri_t handlers[] = {
         {.uri = "/", .method = HTTP_GET, .handler = root_get_handler},
         {.uri = "/api/v1/status", .method = HTTP_GET,
          .handler = status_get_handler},
@@ -476,8 +491,12 @@ static esp_err_t register_http_handlers(void)
     };
     for (size_t index = 0U;
          index < sizeof(handlers) / sizeof(handlers[0]); ++index) {
-        const esp_err_t err = httpd_register_uri_handler(s_http_server,
-                                                          &handlers[index]);
+        httpd_uri_t route = handlers[index];
+        if (route.method == HTTP_GET) {
+            route.user_ctx = (void *)&handlers[index];
+            route.handler = get_without_body;
+        }
+        const esp_err_t err = httpd_register_uri_handler(s_http_server, &route);
         if (err != ESP_OK) {
             return err;
         }

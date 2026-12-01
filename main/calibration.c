@@ -1,12 +1,14 @@
 #include "calibration.h"
 
+#include <inttypes.h>
 #include <math.h>
 #include <stddef.h>
-#include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/task.h"
 #include "nvs.h"
 
 #include "app_config.h"
@@ -15,70 +17,8 @@ static const char *TAG = "calibration";
 static const char *NVS_NAMESPACE = "mc_compass";
 static const char *NVS_KEY = "cal2d";
 
-typedef struct {
-    /* A bounded rolling window prevents unbounded RAM use while the user turns
-     * the device.  Fits are evaluated only after a meaningful new batch. */
-    float x[APP_CALIBRATION_SAMPLE_CAPACITY];
-    float y[APP_CALIBRATION_SAMPLE_CAPACITY];
-    size_t count;
-    size_t last_evaluated_count;
-    int64_t first_timestamp_us;
-    bool have_last_sample;
-    float last_x;
-    float last_y;
-    calibration_data_t pending;
-    float pending_mean_radius;
-    uint8_t stable_fit_count;
-} calibration_collector_t;
-
-typedef struct {
-    calibration_data_t data;
-    float mean_radius;
-    float span_x;
-    float span_y;
-    float inlier_ratio;
-    uint8_t occupied_bins;
-    uint8_t max_empty_bins;
-    bool trusted;
-} fit_result_t;
-
-static calibration_collector_t s_collector;
-static float s_radii[APP_CALIBRATION_SAMPLE_CAPACITY];
-static float s_sort_buffer[APP_CALIBRATION_SAMPLE_CAPACITY];
-static bool s_inlier[APP_CALIBRATION_SAMPLE_CAPACITY];
-
-static float clamp01(float value)
-{
-    if (value < 0.0f) {
-        return 0.0f;
-    }
-    if (value > 1.0f) {
-        return 1.0f;
-    }
-    return value;
-}
-
-static int compare_float(const void *left, const void *right)
-{
-    const float a = *(const float *)left;
-    const float b = *(const float *)right;
-    return (a > b) - (a < b);
-}
-
-static float median_of(const float *values, size_t count)
-{
-    if (values == NULL || count == 0U) {
-        return 0.0f;
-    }
-
-    memcpy(s_sort_buffer, values, count * sizeof(values[0]));
-    qsort(s_sort_buffer, count, sizeof(s_sort_buffer[0]), compare_float);
-    if ((count & 1U) != 0U) {
-        return s_sort_buffer[count / 2U];
-    }
-    return 0.5f * (s_sort_buffer[count / 2U - 1U] +
-                   s_sort_buffer[count / 2U]);
-}
+typedef char v1_record_must_be_52_bytes[sizeof(calibration_data_t) == 52 ? 1 : -1];
+typedef char v1_checksum_must_be_at_48[offsetof(calibration_data_t, checksum) == 48 ? 1 : -1];
 
 static uint32_t record_checksum(const calibration_data_t *record)
 {
@@ -137,9 +77,9 @@ static bool record_is_valid(const calibration_data_t *record)
            determinant > 0.01f && determinant < 100.0f &&
            record->confidence >= 0.70f && record->confidence <= 1.0f &&
            record->axis_ratio >= 1.0f &&
-           record->axis_ratio <= APP_CALIBRATION_MAX_AXIS_RATIO &&
+           record->axis_ratio <= 4.0f &&
            record->radial_cv >= 0.0f &&
-           record->radial_cv <= APP_CALIBRATION_MAX_RADIAL_CV;
+           record->radial_cv <= 0.20f;
 }
 
 static calibration_data_t identity_record(void)
@@ -225,9 +165,11 @@ esp_err_t calibration_manager_init(calibration_manager_t *manager,
         return ESP_OK;
     }
 
-    manager->current = stored;
+    manager->current = manager->persisted = stored;
+    manager->have_persisted = true;
+    manager->save_not_before_us = manager->applied_at_us +
+                                  APP_CALIBRATION_MIN_SAVE_INTERVAL_US;
     manager->valid = true;
-    manager->latest_fit_confidence = stored.confidence;
     ESP_LOGI(TAG,
              "Loaded calibration #%lu: confidence=%.3f axis=%.2f residual=%.3f",
              (unsigned long)stored.sequence, stored.confidence,
@@ -248,10 +190,9 @@ void calibration_manager_get(calibration_manager_t *manager,
     }
     snapshot->data = manager->current;
     snapshot->valid = manager->valid;
+    snapshot->verified_this_boot = manager->verified_this_boot;
     snapshot->applied_at_us = manager->applied_at_us;
-    snapshot->collected_samples = manager->collected_samples;
     snapshot->coverage_percent = manager->coverage_percent;
-    snapshot->latest_fit_confidence = manager->latest_fit_confidence;
     xSemaphoreGive(manager->lock);
 }
 
@@ -273,562 +214,140 @@ void calibration_apply(const calibration_snapshot_t *snapshot,
                    snapshot->data.m11 * centered_y;
 }
 
-static void manager_update_progress(calibration_manager_t *manager,
-                                    uint16_t samples,
-                                    uint8_t coverage_percent,
-                                    float confidence)
+static float matrix_difference(const calibration_data_t *record,
+                               const calibration_fit_model_t *model)
 {
-    if (xSemaphoreTake(manager->lock, portMAX_DELAY) != pdTRUE) {
+    float row_x = fmaxf(fabsf(record->m00 - model->m00), fabsf(record->m01 - model->m01));
+    float row_y = fmaxf(fabsf(record->m10 - model->m10), fabsf(record->m11 - model->m11));
+    return fmaxf(row_x, row_y);
+}
+
+static bool differs(const calibration_data_t *record, const calibration_fit_model_t *model)
+{
+    /* Small changes should not reset calibration age or repeatedly
+     * write the same physical calibration. Units are mG and dimensionless. */
+    return hypotf(record->offset_x - model->offset_x,
+                  record->offset_y - model->offset_y) >
+               1.0f + 0.018f * model->radius_mg ||
+           matrix_difference(record, model) > 0.018f;
+}
+
+static bool tilt_can_explain_shift(const calibration_manager_t *manager,
+                                   const calibration_fit_model_t *model)
+{
+    float projection = manager->fit.confirmed_projection_mg;
+    if (projection <= 0.0f || matrix_difference(&manager->current, model) > 0.06f) {
+        return false;
+    }
+    /* Holding a previously level board at angle beta displaces the observed
+     * ellipse center by about |vertical field| sin(beta). A second turn in
+     * that same pose repeats the shift without establishing new hard iron.
+     * Compare in corrected coordinates; allow for uncalibrated Z and scale. */
+    float dx = model->offset_x - manager->current.offset_x;
+    float dy = model->offset_y - manager->current.offset_y;
+    float shift = hypotf(model->m00 * dx + model->m01 * dy,
+                         model->m10 * dx + model->m11 * dy);
+    return shift <= 3.0f + 1.25f * projection;
+}
+
+static void apply_model(calibration_manager_t *manager,
+                        const calibration_fit_model_t *model, int64_t now)
+{
+    if (manager->valid && !differs(&manager->current, model)) {
+        if (xSemaphoreTake(manager->lock, portMAX_DELAY) == pdTRUE) {
+            manager->verified_this_boot = true;
+            xSemaphoreGive(manager->lock);
+        }
         return;
     }
-    manager->collected_samples = samples;
-    manager->coverage_percent = coverage_percent;
-    manager->latest_fit_confidence = confidence;
-    xSemaphoreGive(manager->lock);
-}
-
-static bool manager_save_interval_elapsed(calibration_manager_t *manager,
-                                          int64_t now_us)
-{
-    bool elapsed = false;
-    if (xSemaphoreTake(manager->lock, portMAX_DELAY) == pdTRUE) {
-        elapsed = manager->last_saved_at_us == 0 ||
-                  now_us - manager->last_saved_at_us >=
-                      APP_CALIBRATION_MIN_SAVE_INTERVAL_US;
-        xSemaphoreGive(manager->lock);
+    if (manager->valid && tilt_can_explain_shift(manager, model)) {
+        return;
     }
-    return elapsed;
-}
-
-static void manager_commit(calibration_manager_t *manager,
-                           const calibration_data_t *candidate)
-{
-    /* NVS commits are intentionally rare (wear guard); RAM is updated even if
-     * storage is unavailable so the current session still benefits. */
-    calibration_data_t record = *candidate;
-    calibration_snapshot_t previous;
-    calibration_manager_get(manager, &previous);
-    record.sequence = previous.data.sequence + 1U;
+    calibration_data_t record = {
+        .sequence = manager->current.sequence + 1U,
+        .offset_x = model->offset_x, .offset_y = model->offset_y,
+        .m00 = model->m00, .m01 = model->m01,
+        .m10 = model->m10, .m11 = model->m11,
+        .confidence = model->confidence,
+        .axis_ratio = model->axis_ratio, .radial_cv = model->radial_cv,
+    };
     finalize_record(&record);
-
-    esp_err_t save_err = ESP_ERR_INVALID_STATE;
-    if (manager->storage_available) {
-        save_err = save_record(&record);
-        if (save_err != ESP_OK) {
-            ESP_LOGE(TAG, "Could not persist calibration: %s",
-                     esp_err_to_name(save_err));
-        }
+    if (!record_is_valid(&record)) {
+        return;
     }
-
-    const int64_t now_us = esp_timer_get_time();
     if (xSemaphoreTake(manager->lock, portMAX_DELAY) == pdTRUE) {
         manager->current = record;
+        manager->applied_at_us = now;
         manager->valid = true;
-        manager->applied_at_us = now_us;
-        manager->last_saved_at_us = save_err == ESP_OK
-                                        ? now_us
-                                        : manager->last_saved_at_us;
-        manager->collected_samples = 0U;
-        manager->coverage_percent = 0U;
-        manager->latest_fit_confidence = record.confidence;
+        manager->verified_this_boot = true;
+        xSemaphoreGive(manager->lock);
+        manager->dirty = manager->storage_available &&
+            (!manager->have_persisted || differs(&manager->persisted, model));
+        ESP_LOGI(TAG, "Applied 2D calibration #%lu, axis %.2f, radial RMS %.3f",
+                 (unsigned long)record.sequence, record.axis_ratio, record.radial_cv);
+    }
+}
+
+void calibration_manager_tick(calibration_manager_t *manager, int64_t now_us)
+{
+    if (!manager || now_us < 0) {
+        return;
+    }
+    calibration_fit_expire(&manager->fit, now_us);
+    if (manager->coverage_percent != manager->fit.coverage_percent &&
+        xSemaphoreTake(manager->lock, portMAX_DELAY) == pdTRUE) {
+        manager->coverage_percent = (uint8_t)manager->fit.coverage_percent;
         xSemaphoreGive(manager->lock);
     }
-
-    ESP_LOGI(TAG,
-             "Applied calibration #%lu: confidence=%.3f axis=%.2f residual=%.3f%s",
-             (unsigned long)record.sequence, record.confidence,
-             record.axis_ratio, record.radial_cv,
-             save_err == ESP_OK ? " (saved)" : " (RAM only)");
+    if (!manager->dirty || now_us < manager->save_not_before_us) {
+        return;
+    }
+    esp_err_t err = save_record(&manager->current);
+    if (err == ESP_OK) {
+        manager->dirty = false;
+        manager->persisted = manager->current;
+        manager->have_persisted = true;
+        manager->save_not_before_us = now_us + APP_CALIBRATION_MIN_SAVE_INTERVAL_US;
+    } else {
+        manager->save_not_before_us = now_us + APP_CALIBRATION_SAVE_RETRY_US;
+        ESP_LOGW(TAG, "Calibration write deferred after %s", esp_err_to_name(err));
+    }
 }
 
-static bool build_model(const calibration_collector_t *collector,
-                        const bool *include,
-                        calibration_data_t *model,
-                        float *span_x_out,
-                        float *span_y_out,
-                        float *mean_radius_out,
-                        size_t *included_count_out)
+void calibration_manager_ingest(calibration_manager_t *manager,
+                                const mag_sample_t *sample, int64_t now_us)
 {
-    /* Estimate the ellipse center from trimmed extrema, then whiten its
-     * covariance.  The same routine is reused before and after MAD rejection. */
-    size_t included_count = 0U;
-
-    for (size_t i = 0; i < collector->count; ++i) {
-        if (include != NULL && !include[i]) {
-            continue;
-        }
-        included_count++;
+    if (!manager || !sample) {
+        return;
     }
-    if (included_count < 16U) {
-        return false;
-    }
-
-    /*
-     * Exact extrema make a min/max hard-iron estimate very sensitive to one
-     * magnetic spike.  Use the inner 95% range instead; the later MAD pass
-     * still performs the full radial outlier rejection.
-     */
-    const size_t trim_count = included_count / 40U;
-    size_t value_count = 0U;
-    for (size_t i = 0; i < collector->count; ++i) {
-        if (include == NULL || include[i]) {
-            s_sort_buffer[value_count++] = collector->x[i];
+    if (sample->timestamp_us >= 0 && sample->timestamp_us <= now_us &&
+        now_us - sample->timestamp_us <= APP_MAG_STALE_AFTER_US) {
+#ifdef CONFIG_COMPASS_CALIBRATION_TRACE
+        printf("CALCSV,%" PRId64 ",%.3f,%.3f,%.3f\n",
+               sample->timestamp_us, sample->x_mg, sample->y_mg, sample->z_mg);
+#endif
+        calibration_fit_model_t model;
+        if (calibration_fit_push(&manager->fit, sample, &model)) {
+            apply_model(manager, &model, now_us);
         }
     }
-    qsort(s_sort_buffer, value_count, sizeof(s_sort_buffer[0]), compare_float);
-    const float min_x = s_sort_buffer[trim_count];
-    const float max_x = s_sort_buffer[value_count - 1U - trim_count];
-
-    value_count = 0U;
-    for (size_t i = 0; i < collector->count; ++i) {
-        if (include == NULL || include[i]) {
-            s_sort_buffer[value_count++] = collector->y[i];
-        }
-    }
-    qsort(s_sort_buffer, value_count, sizeof(s_sort_buffer[0]), compare_float);
-    const float min_y = s_sort_buffer[trim_count];
-    const float max_y = s_sort_buffer[value_count - 1U - trim_count];
-
-    const float span_x = max_x - min_x;
-    const float span_y = max_y - min_y;
-    if (!isfinite(span_x) || !isfinite(span_y) ||
-        span_x < 1.0f || span_y < 1.0f) {
-        return false;
-    }
-
-    const double offset_x = 0.5 * ((double)min_x + (double)max_x);
-    const double offset_y = 0.5 * ((double)min_y + (double)max_y);
-    double covariance_xx = 0.0;
-    double covariance_xy = 0.0;
-    double covariance_yy = 0.0;
-
-    for (size_t i = 0; i < collector->count; ++i) {
-        if (include != NULL && !include[i]) {
-            continue;
-        }
-        const double x = (double)collector->x[i] - offset_x;
-        const double y = (double)collector->y[i] - offset_y;
-        covariance_xx += x * x;
-        covariance_xy += x * y;
-        covariance_yy += y * y;
-    }
-    covariance_xx /= (double)included_count;
-    covariance_xy /= (double)included_count;
-    covariance_yy /= (double)included_count;
-
-    const double difference = covariance_xx - covariance_yy;
-    const double root = sqrt(difference * difference +
-                             4.0 * covariance_xy * covariance_xy);
-    const double lambda_1 = 0.5 * (covariance_xx + covariance_yy + root);
-    const double lambda_2 = 0.5 * (covariance_xx + covariance_yy - root);
-    if (!isfinite(lambda_1) || !isfinite(lambda_2) || lambda_2 <= 1e-6) {
-        return false;
-    }
-
-    const double axis_ratio = sqrt(lambda_1 / lambda_2);
-    const double angle = 0.5 * atan2(2.0 * covariance_xy, difference);
-    const double c = cos(angle);
-    const double s = sin(angle);
-    const double target_variance = sqrt(lambda_1 * lambda_2);
-    const double scale_1 = sqrt(target_variance / lambda_1);
-    const double scale_2 = sqrt(target_variance / lambda_2);
-
-    memset(model, 0, sizeof(*model));
-    model->offset_x = (float)offset_x;
-    model->offset_y = (float)offset_y;
-    model->m00 = (float)(scale_1 * c * c + scale_2 * s * s);
-    model->m01 = (float)((scale_1 - scale_2) * c * s);
-    model->m10 = model->m01;
-    model->m11 = (float)(scale_1 * s * s + scale_2 * c * c);
-    model->axis_ratio = (float)axis_ratio;
-
-    double radius_sum = 0.0;
-    for (size_t i = 0; i < collector->count; ++i) {
-        if (include != NULL && !include[i]) {
-            continue;
-        }
-        const float x = collector->x[i] - model->offset_x;
-        const float y = collector->y[i] - model->offset_y;
-        const float corrected_x = model->m00 * x + model->m01 * y;
-        const float corrected_y = model->m10 * x + model->m11 * y;
-        radius_sum += hypotf(corrected_x, corrected_y);
-    }
-
-    *span_x_out = span_x;
-    *span_y_out = span_y;
-    *mean_radius_out = (float)(radius_sum / (double)included_count);
-    *included_count_out = included_count;
-    return isfinite(*mean_radius_out) && *mean_radius_out > 1.0f;
-}
-
-static uint8_t maximum_empty_run(const bool *occupied)
-{
-    uint8_t longest = 0U;
-    uint8_t current = 0U;
-    for (size_t i = 0; i < APP_CALIBRATION_ANGLE_BINS * 2U; ++i) {
-        if (!occupied[i % APP_CALIBRATION_ANGLE_BINS]) {
-            current++;
-            if (current > longest) {
-                longest = current;
-            }
-        } else {
-            current = 0U;
-        }
-    }
-    if (longest > APP_CALIBRATION_ANGLE_BINS) {
-        longest = APP_CALIBRATION_ANGLE_BINS;
-    }
-    return longest;
-}
-
-static fit_result_t fit_collector(const calibration_collector_t *collector)
-{
-    /* First fit supplies radial distances; a MAD-based pass rejects magnetic
-     * spikes before coverage, residual and confidence are evaluated. */
-    fit_result_t result = {0};
-    calibration_data_t initial;
-    float initial_span_x = 0.0f;
-    float initial_span_y = 0.0f;
-    float initial_mean_radius = 0.0f;
-    size_t initial_count = 0U;
-
-    if (!build_model(collector, NULL, &initial,
-                     &initial_span_x, &initial_span_y,
-                     &initial_mean_radius, &initial_count)) {
-        return result;
-    }
-
-    for (size_t i = 0; i < collector->count; ++i) {
-        const float x = collector->x[i] - initial.offset_x;
-        const float y = collector->y[i] - initial.offset_y;
-        s_radii[i] = hypotf(initial.m00 * x + initial.m01 * y,
-                            initial.m10 * x + initial.m11 * y);
-    }
-    const float median_radius = median_of(s_radii, collector->count);
-    for (size_t i = 0; i < collector->count; ++i) {
-        s_sort_buffer[i] = fabsf(s_radii[i] - median_radius);
-    }
-    qsort(s_sort_buffer, collector->count, sizeof(s_sort_buffer[0]),
-          compare_float);
-    const float median_deviation =
-        (collector->count & 1U) != 0U
-            ? s_sort_buffer[collector->count / 2U]
-            : 0.5f * (s_sort_buffer[collector->count / 2U - 1U] +
-                      s_sort_buffer[collector->count / 2U]);
-    const float robust_sigma = 1.4826f * median_deviation;
-    const float inlier_limit = fmaxf(4.0f * robust_sigma,
-                                     fmaxf(0.18f * median_radius, 8.0f));
-
-    size_t inlier_count = 0U;
-    for (size_t i = 0; i < collector->count; ++i) {
-        s_inlier[i] = isfinite(s_radii[i]) &&
-                      fabsf(s_radii[i] - median_radius) <= inlier_limit;
-        if (s_inlier[i]) {
-            inlier_count++;
-        }
-    }
-
-    calibration_data_t final_model;
-    if (!build_model(collector, s_inlier, &final_model,
-                     &result.span_x, &result.span_y,
-                     &result.mean_radius, &inlier_count)) {
-        return result;
-    }
-
-    bool occupied[APP_CALIBRATION_ANGLE_BINS] = {0};
-    double radius_sum = 0.0;
-    double radius_squared_sum = 0.0;
-    uint8_t occupied_count = 0U;
-    for (size_t i = 0; i < collector->count; ++i) {
-        if (!s_inlier[i]) {
-            continue;
-        }
-
-        const float x = collector->x[i] - final_model.offset_x;
-        const float y = collector->y[i] - final_model.offset_y;
-        const float corrected_x = final_model.m00 * x + final_model.m01 * y;
-        const float corrected_y = final_model.m10 * x + final_model.m11 * y;
-        const float radius = hypotf(corrected_x, corrected_y);
-        radius_sum += radius;
-        radius_squared_sum += (double)radius * (double)radius;
-
-        float angle = atan2f(y, x);
-        if (angle < 0.0f) {
-            angle += 2.0f * (float)M_PI;
-        }
-        size_t bin = (size_t)(angle *
-                              ((float)APP_CALIBRATION_ANGLE_BINS /
-                               (2.0f * (float)M_PI)));
-        if (bin >= APP_CALIBRATION_ANGLE_BINS) {
-            bin = 0U;
-        }
-        occupied[bin] = true;
-    }
-    for (size_t i = 0; i < APP_CALIBRATION_ANGLE_BINS; ++i) {
-        if (occupied[i]) {
-            occupied_count++;
-        }
-    }
-
-    const double mean_radius = radius_sum / (double)inlier_count;
-    double variance = radius_squared_sum / (double)inlier_count -
-                      mean_radius * mean_radius;
-    if (variance < 0.0) {
-        variance = 0.0;
-    }
-    final_model.radial_cv = mean_radius > 0.0
-                                ? (float)(sqrt(variance) / mean_radius)
-                                : INFINITY;
-    result.mean_radius = (float)mean_radius;
-    result.inlier_ratio = (float)inlier_count / (float)collector->count;
-    result.occupied_bins = occupied_count;
-    result.max_empty_bins = maximum_empty_run(occupied);
-
-    const float coverage_score =
-        (float)occupied_count / (float)APP_CALIBRATION_ANGLE_BINS;
-    const float gap_score = clamp01(
-        1.0f - (float)result.max_empty_bins /
-                   (2.0f * (float)APP_CALIBRATION_MAX_EMPTY_BINS));
-    const float inlier_score = clamp01(
-        (result.inlier_ratio - 0.65f) / 0.35f);
-    const float residual_score = clamp01(
-        1.0f - final_model.radial_cv /
-                   (1.5f * APP_CALIBRATION_MAX_RADIAL_CV));
-    const float axis_score = clamp01(
-        1.0f - (final_model.axis_ratio - 1.0f) /
-                   (APP_CALIBRATION_MAX_AXIS_RATIO - 1.0f));
-    const float span_score = clamp01(
-        fminf(result.span_x, result.span_y) /
-        (2.0f * APP_CALIBRATION_MIN_AXIS_SPAN_MG));
-
-    final_model.confidence = 0.35f * coverage_score +
-                             0.15f * gap_score +
-                             0.20f * inlier_score +
-                             0.20f * residual_score +
-                             0.05f * axis_score +
-                             0.05f * span_score;
-    result.data = final_model;
-    result.trusted =
-        collector->count >= APP_CALIBRATION_MIN_SAMPLES &&
-        result.span_x >= APP_CALIBRATION_MIN_AXIS_SPAN_MG &&
-        result.span_y >= APP_CALIBRATION_MIN_AXIS_SPAN_MG &&
-        result.occupied_bins >= APP_CALIBRATION_MIN_OCCUPIED_BINS &&
-        result.max_empty_bins <= APP_CALIBRATION_MAX_EMPTY_BINS &&
-        result.inlier_ratio >= APP_CALIBRATION_MIN_INLIER_RATIO &&
-        final_model.axis_ratio <= APP_CALIBRATION_MAX_AXIS_RATIO &&
-        final_model.radial_cv <= APP_CALIBRATION_MAX_RADIAL_CV &&
-        final_model.confidence >= APP_CALIBRATION_CONFIDENCE_THRESHOLD;
-    return result;
-}
-
-static uint8_t estimate_coverage(const calibration_collector_t *collector)
-{
-    if (collector->count < 16U) {
-        return 0U;
-    }
-
-    float min_x = INFINITY;
-    float max_x = -INFINITY;
-    float min_y = INFINITY;
-    float max_y = -INFINITY;
-    for (size_t i = 0; i < collector->count; ++i) {
-        min_x = fminf(min_x, collector->x[i]);
-        max_x = fmaxf(max_x, collector->x[i]);
-        min_y = fminf(min_y, collector->y[i]);
-        max_y = fmaxf(max_y, collector->y[i]);
-    }
-    if (max_x - min_x < 0.5f * APP_CALIBRATION_MIN_AXIS_SPAN_MG ||
-        max_y - min_y < 0.5f * APP_CALIBRATION_MIN_AXIS_SPAN_MG) {
-        return 0U;
-    }
-
-    const float center_x = 0.5f * (min_x + max_x);
-    const float center_y = 0.5f * (min_y + max_y);
-    bool occupied[APP_CALIBRATION_ANGLE_BINS] = {0};
-    uint8_t count = 0U;
-    for (size_t i = 0; i < collector->count; ++i) {
-        float angle = atan2f(collector->y[i] - center_y,
-                             collector->x[i] - center_x);
-        if (angle < 0.0f) {
-            angle += 2.0f * (float)M_PI;
-        }
-        size_t bin = (size_t)(angle *
-                              ((float)APP_CALIBRATION_ANGLE_BINS /
-                               (2.0f * (float)M_PI)));
-        if (bin >= APP_CALIBRATION_ANGLE_BINS) {
-            bin = 0U;
-        }
-        occupied[bin] = true;
-    }
-    for (size_t i = 0; i < APP_CALIBRATION_ANGLE_BINS; ++i) {
-        count += occupied[i] ? 1U : 0U;
-    }
-    return (uint8_t)((100U * count) / APP_CALIBRATION_ANGLE_BINS);
-}
-
-static void reset_collector(calibration_collector_t *collector)
-{
-    memset(collector, 0, sizeof(*collector));
-}
-
-static bool sample_is_plausible(const mag_sample_t *sample)
-{
-    /* Reject impossible/near-zero field vectors before they can bias a fit. */
-    if (!isfinite(sample->x_mg) || !isfinite(sample->y_mg) ||
-        !isfinite(sample->z_mg)) {
-        return false;
-    }
-    const float magnitude = sqrtf(sample->x_mg * sample->x_mg +
-                                  sample->y_mg * sample->y_mg +
-                                  sample->z_mg * sample->z_mg);
-    return magnitude >= APP_CALIBRATION_MIN_FIELD_MG &&
-           magnitude <= APP_CALIBRATION_MAX_FIELD_MG;
-}
-
-static bool add_sample(calibration_collector_t *collector,
-                       const mag_sample_t *sample)
-{
-    /* Keep only distinct points inside one bounded turn window.  A very old
-     * sample or a full buffer causes the collector to start a fresh candidate. */
-    if (!sample_is_plausible(sample)) {
-        return false;
-    }
-
-    if (collector->count > 0U &&
-        sample->timestamp_us - collector->first_timestamp_us >
-            APP_CALIBRATION_MAX_WINDOW_US) {
-        reset_collector(collector);
-    }
-
-    if (collector->have_last_sample &&
-        hypotf(sample->x_mg - collector->last_x,
-               sample->y_mg - collector->last_y) <
-            APP_CALIBRATION_MIN_SAMPLE_DELTA_MG) {
-        return false;
-    }
-
-    if (collector->count >= APP_CALIBRATION_SAMPLE_CAPACITY) {
-        return false;
-    }
-    if (collector->count == 0U) {
-        collector->first_timestamp_us = sample->timestamp_us;
-    }
-    collector->x[collector->count] = sample->x_mg;
-    collector->y[collector->count] = sample->y_mg;
-    collector->count++;
-    collector->last_x = sample->x_mg;
-    collector->last_y = sample->y_mg;
-    collector->have_last_sample = true;
-    return true;
-}
-
-static bool fits_agree(const calibration_collector_t *collector,
-                       const fit_result_t *fit)
-{
-    const float offset_delta = hypotf(
-        fit->data.offset_x - collector->pending.offset_x,
-        fit->data.offset_y - collector->pending.offset_y);
-    const float radius = fmaxf(fit->mean_radius, 100.0f);
-    const float matrix_delta = fmaxf(
-        fmaxf(fabsf(fit->data.m00 - collector->pending.m00),
-              fabsf(fit->data.m01 - collector->pending.m01)),
-        fmaxf(fabsf(fit->data.m10 - collector->pending.m10),
-              fabsf(fit->data.m11 - collector->pending.m11)));
-    return offset_delta <=
-               APP_CALIBRATION_OFFSET_AGREEMENT_FRACTION * radius &&
-           matrix_delta <= APP_CALIBRATION_MATRIX_AGREEMENT &&
-           fabsf(fit->data.axis_ratio - collector->pending.axis_ratio) <=
-               0.35f;
+    calibration_manager_tick(manager, now_us);
 }
 
 void calibration_task(void *argument)
 {
-    /* Lowest-priority task: it blocks indefinitely for samples, performs the
-     * expensive fit only every APP_CALIBRATION_EVALUATION_STEP accepted points,
-     * and requires several agreeing trusted fits before changing NVS/RAM. */
-    calibration_task_config_t *config = (calibration_task_config_t *)argument;
-    if (config == NULL || config->manager == NULL ||
-        config->sample_queue == NULL) {
+    calibration_task_config_t *config = argument;
+    if (!config || !config->manager || !config->sample_queue) {
         ESP_LOGE(TAG, "Invalid calibration task configuration");
         vTaskDelete(NULL);
         return;
     }
-
-    reset_collector(&s_collector);
-    mag_sample_t sample;
-    while (true) {
-        if (xQueueReceive(config->sample_queue, &sample, portMAX_DELAY) !=
-            pdTRUE) {
-            continue;
-        }
-        if (!add_sample(&s_collector, &sample)) {
-            if (s_collector.count >= APP_CALIBRATION_SAMPLE_CAPACITY) {
-                ESP_LOGW(TAG, "Calibration window full; starting a new window");
-                reset_collector(&s_collector);
-                manager_update_progress(config->manager, 0U, 0U, 0.0f);
-            }
-            continue;
-        }
-
-        if ((s_collector.count % 10U) == 0U) {
-            manager_update_progress(
-                config->manager,
-                (uint16_t)s_collector.count,
-                estimate_coverage(&s_collector),
-                0.0f);
-        }
-
-        const int64_t elapsed_us = sample.timestamp_us -
-                                   s_collector.first_timestamp_us;
-        const bool enough_new_samples =
-            s_collector.count - s_collector.last_evaluated_count >=
-                APP_CALIBRATION_EVALUATION_STEP;
-        if (s_collector.count < APP_CALIBRATION_MIN_SAMPLES ||
-            elapsed_us < APP_CALIBRATION_MIN_WINDOW_US ||
-            !enough_new_samples) {
-            continue;
-        }
-
-        s_collector.last_evaluated_count = s_collector.count;
-        const fit_result_t fit = fit_collector(&s_collector);
-        const uint8_t coverage_percent = (uint8_t)(
-            (100U * fit.occupied_bins) / APP_CALIBRATION_ANGLE_BINS);
-        manager_update_progress(config->manager,
-                                (uint16_t)s_collector.count,
-                                coverage_percent,
-                                fit.data.confidence);
-
-        ESP_LOGI(TAG,
-                 "Candidate: n=%u cover=%u%% gap=%u inliers=%.2f axis=%.2f residual=%.3f confidence=%.3f %s",
-                 (unsigned)s_collector.count, (unsigned)coverage_percent,
-                 (unsigned)fit.max_empty_bins, fit.inlier_ratio,
-                 fit.data.axis_ratio, fit.data.radial_cv,
-                 fit.data.confidence, fit.trusted ? "trusted" : "rejected");
-
-        if (!fit.trusted) {
-            s_collector.stable_fit_count = 0U;
-        } else if (s_collector.stable_fit_count == 0U ||
-                   !fits_agree(&s_collector, &fit)) {
-            s_collector.pending = fit.data;
-            s_collector.pending_mean_radius = fit.mean_radius;
-            s_collector.stable_fit_count = 1U;
+    for (;;) {
+        mag_sample_t sample;
+        if (xQueueReceive(config->sample_queue, &sample, pdMS_TO_TICKS(250)) == pdTRUE) {
+            calibration_manager_ingest(config->manager, &sample, esp_timer_get_time());
         } else {
-            s_collector.pending = fit.data;
-            s_collector.pending_mean_radius = fit.mean_radius;
-            s_collector.stable_fit_count++;
-        }
-
-        if (s_collector.stable_fit_count >=
-            APP_CALIBRATION_REQUIRED_STABLE_FITS) {
-            const int64_t now_us = esp_timer_get_time();
-            if (manager_save_interval_elapsed(config->manager, now_us)) {
-                manager_commit(config->manager, &s_collector.pending);
-            } else {
-                ESP_LOGI(TAG, "Trusted calibration deferred by NVS wear guard");
-            }
-            reset_collector(&s_collector);
-        } else if (s_collector.count >= APP_CALIBRATION_SAMPLE_CAPACITY) {
-            reset_collector(&s_collector);
+            calibration_manager_tick(config->manager, esp_timer_get_time());
         }
     }
 }
