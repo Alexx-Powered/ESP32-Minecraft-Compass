@@ -1,6 +1,6 @@
 # MinecraftCompass
 
-把 Minecraft 指南针做成可以带出门的 ESP32-S3 设备。56 颗 WS2812 显示方向，按键在指北和 GPS 目标之间切换。手机连上设备热点后，可以保存一个目标、两个多边形围栏，并查看定位与围栏状态。固件使用 ESP-IDF 5.5.5 和 FreeRTOS。OneNET 云端 OTA 仍在开发中。
+这款 Minecraft 指南针使用 ESP32-S3 SuperMini 开发板。56 颗外接 WS2812 显示方向，按键在指北和 GPS 目标之间切换。手机连上设备热点后，可以保存一个目标、两个多边形围栏，并查看定位与围栏状态。固件使用 ESP-IDF 5.5.5 和 FreeRTOS。OneNET 云端 OTA 仍在开发中。
 
 ## 先看校准演示
 
@@ -51,12 +51,25 @@ python tools/plot_calibration_demo.py build-host-tests/sweep.csv docs/assets/cal
 
 ## 接线、构建与使用
 
-| 外设 | ESP32-S3 引脚 |
-|---|---|
-| HMC5883L 与 SSD1306 共用 I²C SDA / SCL | GPIO1 / GPIO2 |
-| GPS RX 接 MCU TX，GPS TX 接 MCU RX | GPIO3 / GPIO4 |
-| 模式按键，另一端接 GND | GPIO5 |
-| WS2812 数据 | GPIO6 |
+下表是这台 ESP32-S3 SuperMini 原型机已经实测可用的接线，当前固件沿用同一组引脚。看板图中间的正面引脚图，将 USB-C 朝上，左排从上到下依次是 `TX`、`RX`、`GP1` 至 `GP7`。本项目用到的六根信号线都在这一排。
+
+| SuperMini 引脚 | 固件用途 | 外设端接线 |
+|---|---|---|
+| GPIO1（GP1） | I²C SDA | 同时接 HMC5883L 和 SSD1306 的 SDA |
+| GPIO2（GP2） | I²C SCL | 同时接 HMC5883L 和 SSD1306 的 SCL |
+| GPIO3（GP3） | UART2 TX，开发板发送 | 接 GPS 的 RX |
+| GPIO4（GP4） | UART2 RX，开发板接收 | 接 GPS 的 TX |
+| GPIO5（GP5） | 模式按键输入，低电平有效 | 接外置按键，按键另一端接 GND |
+| GPIO6（GP6） | 灯阵数据输出 | 接 56 颗 WS2812 灯阵第一颗的 DIN |
+
+板图上单列的 GP48 对应板载 RGB 灯。指南针外接灯阵的数据线接上表的 GP6。
+
+<details>
+<summary>展开 ESP32-S3 SuperMini 正反面引脚图</summary>
+
+![ESP32-S3 SuperMini 商品页原图，包含板尺寸、正反面丝印与引脚标注](docs/assets/esp32-s3-supermini-pinout.jpeg)
+
+</details>
 
 OLED 为 128×64，I²C 地址为 `0x3C`。GPS 使用 9600、8N1。默认传感器安装偏角为 180°，当地磁偏角为 0°。安装朝向和部署地点不同，应分别调整这两项。灯光亮度、引脚和初始目标也在同一处配置。[板级配置](main/app_config.h)
 
@@ -112,7 +125,7 @@ idf.py -p PORT flash monitor
 | GeoJSON 校验、围栏判定及手机配置 | [geo_config.c](main/geo_config.c) · [config_portal.c](main/config_portal.c) · [配置页](main/config_page.html) |
 | 方向帧、失效动画、OLED 重连与灯带发送超时 | [ui_service.c](main/ui_service.c) · [ws2812.c](main/ws2812.c) |
 
-主机测试覆盖校准回放、旧记录恢复与写入失败、导航和 GeoJSON。浏览器用例使用本地模拟设备，覆盖手机布局、两台客户端同时配置、断线恢复和草稿保护。已安装 Node.js、Playwright 和 Chrome 时，在仓库根目录运行 `node tools/test_config_page.mjs main/config_page.html`；可用 `COMPASS_BROWSER` 指定 Chrome 可执行文件。板上实测应另行核对安装方向、手持姿态、无线连接和实际保存后的断电恢复。
+主机测试覆盖校准回放、旧记录恢复与写入失败、导航和 GeoJSON。浏览器用例使用本地模拟设备，覆盖手机布局、两台客户端同时配置、断线恢复和草稿保护。已安装 Node.js、Playwright 和 Chrome 时，在仓库根目录运行 `node tools/test_config_page.mjs main/config_page.html`。可用 `COMPASS_BROWSER` 指定 Chrome 可执行文件。
 
 ### 外设失联时会怎样
 
@@ -125,4 +138,4 @@ idf.py -p PORT flash monitor
 
 灯带直接使用 ESP-IDF 的 RMT 字节编码器。原先使用的 `led_strip` 3.0.3 在刷新时无限等待完成。现在发送期限由固件控制，项目负责维护 WS2812 位时序、GRB 顺序和帧间复位时间。[ESP-IDF 5.5.5 RMT 接口](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32s3/api-reference/peripherals/rmt.html)
 
-上板验收时，可先以 OLED 缺席的状态启动，恢复连接后观察显示能否自动回来。再通过手机保存围栏，同时缓慢转动板子，观察指针是否持续更新。任务看门狗默认监控两个 CPU 的空闲任务，单个外设任务一直等待时，其他任务仍可能正常运行。[ESP-IDF 5.5.5 看门狗说明](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32s3/api-reference/system/wdts.html)
+这版固件的双圈校准和外设恢复已通过主机回归及 ESP32-S3 构建，尚待在上述原型机上复测。对照新版行为时，可按日常姿态水平转两圈，观察校准是否完成，再轻摆设备观察参数是否保持稳定。
