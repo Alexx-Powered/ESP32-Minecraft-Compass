@@ -9,6 +9,7 @@
 #include "freertos/semphr.h"
 
 #include "app_types.h"
+#include "calibration_fit.h"
 
 #define CALIBRATION_RECORD_MAGIC 0x324C4143UL /* "CAL2" little-endian */
 #define CALIBRATION_RECORD_VERSION 1U
@@ -37,22 +38,26 @@ typedef struct {
      * while doing trigonometry or rendering. */
     calibration_data_t data;
     bool valid;
+    bool verified_this_boot;
     int64_t applied_at_us;
-    uint16_t collected_samples;
     uint8_t coverage_percent;
-    float latest_fit_confidence;
 } calibration_snapshot_t;
 
 typedef struct {
     SemaphoreHandle_t lock;
     calibration_data_t current;
     bool valid;
+    bool verified_this_boot;
     bool storage_available;
     int64_t applied_at_us;
-    int64_t last_saved_at_us;
-    uint16_t collected_samples;
+    /* Single calibration worker owns fit, persistence timing and saved copy.
+     * Navigation/UI read only the snapshot fields under lock. */
+    calibration_fit_state_t fit;
+    calibration_data_t persisted;
+    bool have_persisted;
+    bool dirty;
+    int64_t save_not_before_us;
     uint8_t coverage_percent;
-    float latest_fit_confidence;
 } calibration_manager_t;
 
 typedef struct {
@@ -67,4 +72,7 @@ void calibration_manager_get(calibration_manager_t *manager,
 void calibration_apply(const calibration_snapshot_t *snapshot,
                        float raw_x, float raw_y,
                        float *corrected_x, float *corrected_y);
+void calibration_manager_ingest(calibration_manager_t *manager,
+                                const mag_sample_t *sample, int64_t now_us);
+void calibration_manager_tick(calibration_manager_t *manager, int64_t now_us);
 void calibration_task(void *argument);

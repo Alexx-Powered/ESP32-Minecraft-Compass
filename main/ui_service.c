@@ -221,14 +221,18 @@ static esp_err_t render_oled(oled_display_t *display,
         return err;
     }
 
-    if (snapshot->calibration_valid) {
+    if (snapshot->calibration_verified_this_boot) {
         const unsigned long age = snapshot->calibration_age_s > 999999U
                                       ? 999999UL
                                       : (unsigned long)snapshot->calibration_age_s;
         (void)snprintf(line, sizeof(line), "calibrated(%lus)", age);
     } else {
-        (void)snprintf(line, sizeof(line), "calibrating(%u%%)",
-                       (unsigned)snapshot->calibration_coverage_percent);
+        unsigned progress = snapshot->calibration_coverage_percent;
+        unsigned turn = progress >= 50U ? 2U : 1U;
+        unsigned turn_percent = turn == 2U ? (progress - 50U) * 2U : progress * 2U;
+        (void)snprintf(line, sizeof(line), "%s: turn %u/2 %u%%",
+                       snapshot->calibration_valid ? "saved" : "level",
+                       turn, turn_percent);
     }
     err = oled_display_draw_text(display, 2, 54, line, 1, true);
     if (err != ESP_OK) {

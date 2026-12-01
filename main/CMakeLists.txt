@@ -2,9 +2,12 @@ idf_component_register(
     SRCS
         "main.c"
         "calibration.c"
+        "calibration_fit.c"
         "config_portal.c"
         "geo_config.c"
         "gps_service.c"
+        "gps_rmc.c"
+        "navigation.c"
         "ui_service.c"
         "oled_display.c"
         "oled_font.c"

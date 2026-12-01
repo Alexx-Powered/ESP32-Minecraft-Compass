@@ -22,8 +22,8 @@ typedef struct {
     /* The GPS task publishes the newest RMC-derived fix as a latest-value item. */
     bool rmc_seen;
     bool valid;
-    float latitude_deg;
-    float longitude_deg;
+    double latitude_deg;
+    double longitude_deg;
     int64_t last_sentence_us;
     int64_t last_fix_us;
     uint32_t rmc_count;
@@ -38,10 +38,9 @@ typedef struct {
     /* False when Target mode has no enabled, validated NVS target. */
     bool target_config_valid;
     bool calibration_valid;
+    bool calibration_verified_this_boot;
     float heading_deg;
     float target_bearing_deg;
-    float calibration_confidence;
     uint32_t calibration_age_s;
-    uint16_t calibration_samples;
     uint8_t calibration_coverage_percent;
 } ui_snapshot_t;

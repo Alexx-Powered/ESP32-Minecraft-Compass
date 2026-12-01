@@ -16,15 +16,20 @@ const fence=JSON.parse(fs.readFileSync(path.resolve(path.dirname(htmlPath),'../d
 const empty={type:'Feature',properties:{name:'',enabled:false,coordinateSystem:'WGS84'},geometry:null};
 const paths=['/api/v1/target','/api/v1/fence/1','/api/v1/fence/2'];
 let records={[paths[0]]:structuredClone(target),[paths[1]]:structuredClone(empty),[paths[2]]:structuredClone(empty)};
-const writes=[];let failure='',delayTarget=0;
+const writes=[];let failure='',delayTarget=0,revision=1;
 const server=http.createServer(async(req,res)=>{
   if(req.url==='/'){res.setHeader('Content-Type','text/html; charset=utf-8');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'");res.end(html);return;}
   const send=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
-  if(req.url==='/api/v1/status'){send(200,{ok:true,ssid:'MCCompass-2460',gpsValid:true,revision:1,fences:[{id:'fence1',state:'inside'},{id:'fence2',state:'unconfigured'}]});return;}
+  if(req.url==='/api/v1/status'){
+    if(failure==='offline'){req.socket.destroy();return;}
+    send(200,{ok:true,ssid:'MCCompass-2460',gpsValid:true,revision,fences:[{id:'fence1',state:'inside'},{id:'fence2',state:'unconfigured'}]});
+    return;
+  }
   if(!paths.includes(req.url)){send(404,{});return;}
   if(req.method==='GET'){
     if(req.url===paths[0]&&delayTarget)await new Promise(resolve=>setTimeout(resolve,delayTarget));
     if(failure==='legacy'&&req.url===paths[1]){send(409,{ok:false,error:{code:'LEGACY_CRS'}});return;}
+    if(failure==='fence-read'&&req.url===paths[2]){send(503,{ok:false,error:{message:'围栏暂不可读'}});return;}
     send(200,records[req.url]);return;
   }
   let raw='';for await(const chunk of req)raw+=chunk;
@@ -35,6 +40,7 @@ const server=http.createServer(async(req,res)=>{
   }
   const value=JSON.parse(raw);
   records[req.url]=value;
+  revision++;
   send(200,value);
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -91,7 +97,44 @@ try{
   await page.locator('#fence2-json').fill(JSON.stringify(disabled));await page.getByRole('button',{name:'应用围栏 2',exact:true}).click();await waitText('#fence2-message','已应用');await waitText('#fence2-current','已禁用');
   failure='legacy';await page.reload();await waitText('#fence1-message','旧 GCJ02');
   failure='';delayTarget=650;await page.reload();await page.locator('#target-lon').fill('120.123');await waitText('#target-current','Target');assert.equal(await page.locator('#target-lon').inputValue(),'120.123','late GET must preserve draft');delayTarget=0;
+
+  // A second client saves while the first has a local draft.
+  const peer=await browser.newContext();
+  const remoteSave=async(url,feature)=>{
+    const response=await peer.request.put(base+url,{data:feature});
+    assert.equal(response.status(),200);
+  };
+  await remoteSave(paths[0],{...target,properties:{name:'远端目标'}});
+  await remoteSave(paths[1],{...fence,properties:{name:'远端围栏'}});
+  await waitText('#target-current','远端目标');
+  await waitText('#fence1-current','远端围栏');
+  assert.equal(await page.locator('#target-lon').inputValue(),'120.123');
+  await page.locator('#target-lat').fill('39.98');
+  await sendManual();
+  await waitText('#target-message','已应用');
+  await remoteSave(paths[0],{...target,properties:{name:'再次更新目标'}});
+  await waitText('#target-current','再次更新目标');
+  assert.equal(await page.locator('#target-name').inputValue(),'再次更新目标','saved form is clean and follows device changes');
+
+  // Failed slot reads must retry even when there are no further writes.
+  failure='fence-read';
+  await remoteSave(paths[2],{...fence,properties:{name:'恢复后的围栏'}});
+  await waitText('#fence2-current','暂未读取到');
+  failure='';
+  await waitText('#fence2-current','恢复后的围栏');
+  assert.equal(await page.locator('#fence2-message').textContent(),'');
+
+  // A reconnect may see the same revision, for example after a reboot.
+  await page.getByRole('tab',{name:'围栏 2',exact:true}).click();
+  await page.locator('#fence2-json').fill(fenceRaw);
+  failure='offline';
+  await waitText('#gps-status','状态暂不可用');
+  records[paths[2]]={...fence,properties:{name:'重新连接后的围栏'}};
+  failure='';
+  await waitText('#fence2-current','重新连接后的围栏');
+  assert.equal(await page.locator('#fence2-json').inputValue(),fenceRaw);
+  await peer.close();
   assert.deepEqual(errors,[]);
-  console.log('PASS: mobile layout (320–1440px), manual/GeoJSON Target, 2 Polygon slots, original user samples, invalid input, raw duplicate fields, server failure, disconnect, legacy CRS, delayed-load draft protection.');
+  console.log('PASS: layout, Target and two fences, input validation, server failures, legacy CRS, delayed loads, second-client edits, read retries, and reconnects with unsaved drafts.');
   console.log(`Screenshots: ${output}`);
 }finally{if(browser)await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

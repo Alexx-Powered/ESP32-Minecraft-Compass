@@ -69,6 +69,14 @@ void nvs_close(nvs_handle_t handle)
 static const char target_json[] =
     "{\"type\":\"Feature\",\"properties\":null,\"geometry\":{"
     "\"type\":\"Point\",\"coordinates\":[116.34,39.98]}}";
+static const char imported_target[] =
+    "{\"type\":\"Feature\",\"properties\":{\"name\":\"Target\","
+    "\"role\":\"Target\",\"source\":\"manual-placement\","
+    "\"mapProvider\":\"AMap\",\"coordinateSystem\":\"WGS84\","
+    "\"sourceCoordinateSystem\":\"GCJ-02\","
+    "\"coordinateConversion\":\"approximate GCJ-02 to WGS84\"},"
+    "\"geometry\":{\"type\":\"Point\","
+    "\"coordinates\":[116.3374289,39.9762859]}}";
 static const char disabled_json[] =
     "{\"type\":\"Feature\",\"properties\":{\"enabled\":false},\"geometry\":null}";
 static const char legacy_target[] =
@@ -147,6 +155,8 @@ static void test_invalid(const char *sample)
     }
     reject(legacy_target, 1);
     reject(legacy_fence, 0);
+    reject("{\"type\":\"Feature\",\"properties\":{\"role\":\"Fence\"},"
+           "\"geometry\":{\"type\":\"Point\",\"coordinates\":[116,39]}}", 1);
     reject("{\"type\":\"FeatureCollection\",\"features\":[]}", 0);
     reject("{\"type\":\"Feature\",\"properties\":{},\"geometry\":null}", 1);
     reject("{\"type\":\"Feature\",\"properties\":null,\"properties\":{}}", 0);
@@ -268,6 +278,10 @@ int main(int argc, char **argv)
     CHECK(fence.vertices[0].longitude_e6 == 116334672 && fence.vertices[0].latitude_e6 == 39984601);
     geo_validation_error_t error;
     geo_target_config_t target;
+    CHECK(geo_config_parse_target_json(imported_target, strlen(imported_target),
+                                       &target, &error) == ESP_OK);
+    CHECK(target.coordinate.latitude_e6 == 39976286 &&
+          target.coordinate.longitude_e6 == 116337429);
     CHECK(geo_config_parse_target_json(target_json, strlen(target_json), &target, &error) == ESP_OK);
     CHECK(target.has_geometry && target.enabled && strcmp(target.name, "Target") == 0);
     char *json = geo_config_fence_to_json(&fence, 0);

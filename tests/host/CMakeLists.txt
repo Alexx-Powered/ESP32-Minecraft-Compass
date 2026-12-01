@@ -1,0 +1,33 @@
+cmake_minimum_required(VERSION 3.10)
+project(compass_host_tests C)
+enable_testing()
+
+set(main "${CMAKE_CURRENT_SOURCE_DIR}/../../main")
+set(cjson "${IDF_PATH}/components/json/cJSON")
+if(NOT EXISTS "${cjson}/cJSON.c")
+    message(FATAL_ERROR "Set IDF_PATH to an ESP-IDF checkout containing components/json/cJSON/cJSON.c")
+endif()
+
+include_directories(stubs "${main}")
+if(MSVC)
+    add_compile_options(/W3 /WX /utf-8)
+    add_definitions(-D_CRT_SECURE_NO_WARNINGS)
+else()
+    set(CMAKE_C_STANDARD 11)
+    set(CMAKE_C_STANDARD_REQUIRED ON)
+    set(CMAKE_C_EXTENSIONS OFF)
+    add_compile_options(-g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer)
+    link_libraries(m -fsanitize=address,undefined)
+endif()
+
+add_executable(test_geojson test_geojson.c "${main}/geo_config.c" "${cjson}/cJSON.c")
+target_include_directories(test_geojson PRIVATE "${cjson}")
+add_executable(test_navigation test_navigation.c "${main}/navigation.c" "${main}/gps_rmc.c")
+add_executable(test_calibration test_calibration.c "${main}/calibration_fit.c")
+add_executable(test_calibration_storage test_calibration_storage.c
+    "${main}/calibration.c" "${main}/calibration_fit.c")
+
+add_test(NAME geojson COMMAND test_geojson "${CMAKE_CURRENT_SOURCE_DIR}/../../docs/examples/beihang-fence.geojson")
+add_test(NAME navigation COMMAND test_navigation)
+add_test(NAME calibration COMMAND test_calibration)
+add_test(NAME calibration_storage COMMAND test_calibration_storage)
