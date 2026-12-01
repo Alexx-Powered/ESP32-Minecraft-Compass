@@ -51,7 +51,11 @@ python tools/plot_calibration_demo.py build-host-tests/sweep.csv docs/assets/cal
 
 ## 接线、构建与使用
 
-下表是这台 ESP32-S3 SuperMini 原型机已经实测可用的接线，当前固件沿用同一组引脚。看板图中间的正面引脚图，将 USB-C 朝上，左排从上到下依次是 `TX`、`RX`、`GP1` 至 `GP7`。本项目用到的六根信号线都在这一排。
+这是原型机已经实测可用的接线。将 SuperMini 元件面朝向自己，USB-C 朝上。左排从上到下依次是 `TX`、`RX`、`1` 至 `7`。从左排第三个焊孔（GPIO1）开始，向下连续六个焊孔就是图中的六根信号线。
+
+![SuperMini 正面接线图。GPIO1、2 共接磁力计和 OLED，GPIO3、4 交叉连接 GPS，GPIO5 接外置按键，GPIO6 接灯阵 DIN。](docs/assets/esp32-s3-supermini-wiring.svg)
+
+断电接线，先将开发板和各模块的 GND 接在一起。将磁力计和 OLED 的两根 SDA 都接到 GPIO1，两根 SCL 都接到 GPIO2。图中实心圆点表示分支相连，弧线跨过处的两根线彼此独立。GPS 按箭头交叉接收发，灯阵从第一颗灯的 `DIN` 接入。各模块按各自额定电压供电，灯阵独立供电时也要与开发板共地。
 
 | SuperMini 引脚 | 固件用途 | 外设端接线 |
 |---|---|---|
@@ -65,7 +69,7 @@ python tools/plot_calibration_demo.py build-host-tests/sweep.csv docs/assets/cal
 板图上单列的 GP48 对应板载 RGB 灯。指南针外接灯阵的数据线接上表的 GP6。
 
 <details>
-<summary>展开 ESP32-S3 SuperMini 正反面引脚图</summary>
+<summary>对照原板丝印：展开 SuperMini 正反面引脚图</summary>
 
 ![ESP32-S3 SuperMini 商品页原图，包含板尺寸、正反面丝印与引脚标注](docs/assets/esp32-s3-supermini-pinout.jpeg)
 
