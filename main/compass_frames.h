@@ -6,7 +6,7 @@
 #define COMPASS_LED_COUNT   56U
 
 // Frames are stored in the revised physical order: new[i] = old[55 - i].
-// Each value is packed as 0xRRGGBB; led_strip_set_pixel() receives RGB.
+// Each value is packed as 0xRRGGBB; the output driver sends GRB.
 static const uint32_t COMPASS_LED_FRAMES[COMPASS_FRAME_COUNT][COMPASS_LED_COUNT] = {
     { // status:1 / compass_00
         0x000000U, 0x000000U, 0xBE1515U, 0x000000U, 0x000000U, 0x000000U, 0x000000U, 0x000000U,

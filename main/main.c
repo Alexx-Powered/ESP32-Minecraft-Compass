@@ -186,8 +186,12 @@ static void magnetometer_task(void *argument)
             }
         }
 
-        vTaskDelayUntil(&next_wake,
-                        pdMS_TO_TICKS(APP_MAG_SAMPLE_PERIOD_MS));
+        /* Restart the schedule after a bus timeout instead of replaying
+         * every missed poll at the acquisition task's high priority. */
+        if (xTaskDelayUntil(&next_wake,
+                            pdMS_TO_TICKS(APP_MAG_SAMPLE_PERIOD_MS)) == pdFALSE) {
+            next_wake = xTaskGetTickCount();
+        }
     }
 }
 
@@ -255,12 +259,12 @@ static void navigation_task(void *argument)
         const bool new_sample =
             xQueueReceive(app->magnetometer_navigation_queue, &sample,
                           pdMS_TO_TICKS(50)) == pdTRUE;
+        calibration_snapshot_t calibration;
+        calibration_manager_get(&app->calibration, &calibration);
         if (new_sample) {
             latest_magnetometer = sample;
             have_magnetometer = true;
 
-            calibration_snapshot_t calibration;
-            calibration_manager_get(&app->calibration, &calibration);
             float corrected_x = 0.0f;
             float corrected_y = 0.0f;
             calibration_apply(&calibration,
@@ -340,8 +344,6 @@ static void navigation_task(void *argument)
             current_status = 0U;
         }
 
-        calibration_snapshot_t calibration;
-        calibration_manager_get(&app->calibration, &calibration);
         const uint32_t age_seconds = calibration.valid &&
                                      now_us >= calibration.applied_at_us
             ? (uint32_t)((now_us - calibration.applied_at_us) / 1000000LL)
@@ -373,9 +375,7 @@ static void require_task(BaseType_t result, const char *name)
 
 void app_main(void)
 {
-    /* Startup tolerates missing peripherals and never erases NVS as recovery.
-     * The only intentional wait is the short WiFi-credential splash before the
-     * worker tasks start; afterwards each service retries/refreshes itself. */
+    /* Load saved state and initialize peripherals before starting workers. */
     memset(&s_app, 0, sizeof(s_app));
 
     esp_err_t nvs_err = nvs_flash_init();
@@ -429,9 +429,7 @@ void app_main(void)
                  esp_err_to_name(gps_err));
     }
 
-    /* The local configuration page is deliberately self-contained: clients
-     * connect directly to the WPA2 SoftAP and no cloud/CDN is required. The
-     * random password is persisted separately from compass calibration data. */
+    /* Serve the embedded configuration page over the local WPA2 SoftAP. */
     s_app.portal_config.geo_manager = &s_app.geo_config;
     s_app.portal_config.gps_queue = s_app.gps_queue;
     char ap_ssid[33] = {0};

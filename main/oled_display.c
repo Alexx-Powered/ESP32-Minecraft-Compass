@@ -9,6 +9,7 @@
 
 #include "oled_display.h"
 #include "oled_font.h"
+#include "app_config.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -23,11 +24,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_log.h"
-#include "i2cdev.h"
 
-#define OLED_I2C_PORT I2C_NUM_0
-#define OLED_I2C_SDA_GPIO GPIO_NUM_1
-#define OLED_I2C_SCL_GPIO GPIO_NUM_2
 #define OLED_I2C_ADDRESS 0x3CU
 #define OLED_I2C_CLOCK_HZ (400 * 1000)
 #define OLED_I2C_PROBE_TIMEOUT_MS 100
@@ -41,9 +38,6 @@
 static const char *TAG = "oled";
 
 struct oled_display {
-    /* The bus handle is borrowed from i2cdev; only panel objects and the
-     * framebuffer are owned by this adapter. */
-    i2c_master_bus_handle_t i2c_bus;
     esp_lcd_panel_io_handle_t panel_io;
     esp_lcd_panel_handle_t panel;
     uint8_t framebuffer[OLED_FRAMEBUFFER_SIZE];
@@ -141,10 +135,6 @@ static void cleanup_display(oled_display_t *display)
         (void)esp_lcd_panel_io_del(display->panel_io);
         display->panel_io = NULL;
     }
-    /* i2cdev owns the shared bus for the HMC5883L and the OLED. */
-    if (display->i2c_bus != NULL) {
-        display->i2c_bus = NULL;
-    }
     free(display);
 }
 
@@ -152,27 +142,19 @@ oled_display_t *oled_display_create(void)
 {
     /* Probe before constructing the panel so an absent OLED cleanly degrades to
      * WS2812 plus logs, while the shared I2C bus remains available to HMC5883L. */
+    i2c_master_bus_handle_t bus = NULL;
+    esp_err_t err = i2c_master_get_bus_handle(APP_I2C_PORT, &bus);
+    if (err != ESP_OK) {
+        return NULL;
+    }
+    err = i2c_master_probe(bus, OLED_I2C_ADDRESS, OLED_I2C_PROBE_TIMEOUT_MS);
+    if (err != ESP_OK) {
+        ESP_LOGD(TAG, "SSD1306 probe: %s", esp_err_to_name(err));
+        return NULL;
+    }
     oled_display_t *display = calloc(1, sizeof(*display));
-    if (display == NULL) {
+    if (!display) {
         ESP_LOGW(TAG, "OLED allocation failed");
-        return NULL;
-    }
-
-    esp_err_t err = i2cdev_get_shared_handle(
-        OLED_I2C_PORT, (void **)&display->i2c_bus);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Shared I2C bus unavailable: %s; OLED disabled",
-                 esp_err_to_name(err));
-        cleanup_display(display);
-        return NULL;
-    }
-
-    err = i2c_master_probe(display->i2c_bus, OLED_I2C_ADDRESS,
-                           OLED_I2C_PROBE_TIMEOUT_MS);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "SSD1306 not detected at 0x%02X: %s; OLED disabled",
-                 OLED_I2C_ADDRESS, esp_err_to_name(err));
-        cleanup_display(display);
         return NULL;
     }
 
@@ -186,7 +168,7 @@ oled_display_t *oled_display_create(void)
         .transaction_timeout_ms = OLED_I2C_PROBE_TIMEOUT_MS,
     };
     err = esp_lcd_new_panel_io_i2c(
-        display->i2c_bus,
+        bus,
         &io_config,
         &display->panel_io
     );
@@ -233,7 +215,7 @@ oled_display_t *oled_display_create(void)
     }
 
     ESP_LOGI(TAG, "SSD1306 ready on shared I2C%d: SDA=%d SCL=%d address=0x%02X",
-             OLED_I2C_PORT, OLED_I2C_SDA_GPIO, OLED_I2C_SCL_GPIO,
+             APP_I2C_PORT, APP_I2C_SDA_GPIO, APP_I2C_SCL_GPIO,
              OLED_I2C_ADDRESS);
     return display;
 }

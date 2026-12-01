@@ -110,6 +110,19 @@ idf.py -p PORT flash monitor
 | 启动时读取 v1 记录、替换 RAM 参数、限频写入 | [calibration.c](main/calibration.c) |
 | GPS 报文、目标方位和跨北向的航向滤波 | [gps_rmc.c](main/gps_rmc.c) · [navigation.c](main/navigation.c) |
 | GeoJSON 校验、围栏判定及手机配置 | [geo_config.c](main/geo_config.c) · [config_portal.c](main/config_portal.c) · [配置页](main/config_page.html) |
-| 方向帧、失效动画和 OLED | [ui_service.c](main/ui_service.c) |
+| 方向帧、失效动画、OLED 重连与灯带发送超时 | [ui_service.c](main/ui_service.c) · [ws2812.c](main/ws2812.c) |
 
 主机测试覆盖校准回放、旧记录恢复与写入失败、导航和 GeoJSON。浏览器用例使用本地模拟设备，覆盖手机布局、两台客户端同时配置、断线恢复和草稿保护。已安装 Node.js、Playwright 和 Chrome 时，在仓库根目录运行 `node tools/test_config_page.mjs main/config_page.html`；可用 `COMPASS_BROWSER` 指定 Chrome 可执行文件。板上实测应另行核对安装方向、手持姿态、无线连接和实际保存后的断电恢复。
+
+### 外设失联时会怎样
+
+| 情况 | 固件行为 |
+|---|---|
+| 指南针没有新读数 | 最新样本超过 500 ms 后，导航将其标记为过期。采集任务尝试重新配置磁力计，并跳过总线等待期间错过的轮询。 |
+| 灯带发送没有完成 | UI 最多等待发送完成 40 ms。能安全终止该帧时会重试；无法确认通道已停止时停用灯带，OLED 和导航继续运行。 |
+| OLED 缺席或连续三次刷新失败 | UI 每隔约 5 秒尝试重新探测和初始化。退避期间释放共享 I²C 总线。 |
+| 正在保存校准值 | 导航读取已经发布的 RAM 快照。Linux 并发回归使用两个真实线程，把模拟 Flash 提交暂停，检查导航能在放行写入前读完新参数。 |
+
+灯带直接使用 ESP-IDF 的 RMT 字节编码器。原先使用的 `led_strip` 3.0.3 在刷新时无限等待完成。现在发送期限由固件控制，项目负责维护 WS2812 位时序、GRB 顺序和帧间复位时间。[ESP-IDF 5.5.5 RMT 接口](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32s3/api-reference/peripherals/rmt.html)
+
+上板验收时，可先以 OLED 缺席的状态启动，恢复连接后观察显示能否自动回来。再通过手机保存围栏，同时缓慢转动板子，观察指针是否持续更新。任务看门狗默认监控两个 CPU 的空闲任务，单个外设任务一直等待时，其他任务仍可能正常运行。[ESP-IDF 5.5.5 看门狗说明](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32s3/api-reference/system/wdts.html)
