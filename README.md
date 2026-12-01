@@ -1,3 +1,5 @@
+gpt6.2astra自动审核更新版
+
 # MinecraftCompass
 
 这款 Minecraft 指南针使用 ESP32-S3 SuperMini 开发板。56 颗外接 WS2812 显示方向，按键在指北和 GPS 目标之间切换。手机连上设备热点后，可以保存一个目标、两个多边形围栏，并查看定位与围栏状态。固件使用 ESP-IDF 5.5.5 和 FreeRTOS。OneNET 云端 OTA 仍在开发中。
