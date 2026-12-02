@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fence-studio-view-counter",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-02",
+  "workers_dev": true,
+  "vars": {
+    // PLACEHOLDER: replace with comma-separated, exact HTTPS site origins.
+    // Example: "https://fence.example.com,https://www.fence.example.com"
+    "ALLOWED_ORIGINS": "https://your-site-domain.example",
+    // Optional aggregate by UTC date. Keep false to store only the cumulative total.
+    "DAILY_ENABLED": "false"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      // PLACEHOLDER: replace after creating your D1 database.
+      "database_name": "REPLACE_WITH_D1_DATABASE_NAME",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

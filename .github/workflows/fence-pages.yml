@@ -1,0 +1,47 @@
+name: Publish fence studio to Pages
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fence-studio-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fence-studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: fence-studio/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: node counter/test/node.test.js
+      - run: npm run build
+        env:
+          FENCE_COUNTER_URL: ${{ vars.FENCE_COUNTER_URL }}
+      - run: npx --no-install playwright-core install --with-deps chromium
+      - run: npm run test:browser
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: fence-studio/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

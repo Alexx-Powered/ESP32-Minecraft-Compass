@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>围栏工作台 · Minecraft Compass</title><link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./vendor/leaflet.css"><link rel="stylesheet" href="./vendor/maplibre-gl.css"><link rel="stylesheet" href="./studio.css">
+  <script src="./vendor/leaflet.js" defer></script><script src="./vendor/maplibre-gl.js" defer></script>
+  <script src="./vendor/leaflet-maplibre-gl.js" defer></script><script type="module" src="./studio.js"></script>
+</head><body>
+<svg class="symbols" aria-hidden="true"><defs><symbol id="i-draw" viewBox="0 0 24 24"><path d="m4 7 12-3 4 11-11 5z"/><path d="M2.5 5.5h3v3h-3zm12-3h3v3h-3zm4 11h3v3h-3zm-11 5h3v3h-3z" fill="currentColor"/></symbol><symbol id="i-target" viewBox="0 0 24 24"><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 0 1 14 0Z"/><circle cx="12" cy="10" r="2.5"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5.5 5.5"/></symbol><symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 1c0 2-3 2-3 4m0 2v.1"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5Zm9 0v5h5M8 13h8m-8 4h5"/></symbol><symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/></symbol><symbol id="i-layers" viewBox="0 0 24 24"><path d="m3 9 9-5 9 5-9 5Zm0 4 9 5 9-5"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol><symbol id="i-undo" viewBox="0 0 24 24"><path d="m8 5-5 5 5 5m-5-5h10a7 7 0 0 1 7 7"/></symbol><symbol id="i-center" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></symbol><symbol id="i-edit" viewBox="0 0 24 24"><path d="m4 16 12-12 4 4L8 20l-5 1Zm10-10 4 4"/></symbol><symbol id="i-bin" viewBox="0 0 24 24"><path d="M4 7h16m-13 0 1 13h8l1-13m-7 0V4h4v3"/></symbol><symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol></defs></svg>
+<header class="mast">
+  <div class="brand"><span class="brand-mark" aria-hidden="true"><b></b></span><div><h1>围栏工作台</h1><small>Minecraft Compass</small></div></div>
+  <form id="search-form" role="search">
+    <div class="search-row"><button id="search-button" aria-label="搜索地点"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg></button><input id="query" type="search" aria-label="地名或经纬度" maxlength="160" placeholder="搜索地点或粘贴经纬度" required><kbd aria-hidden="true">/</kbd></div>
+    <div id="results" hidden><div class="result-heading"><span id="search-state" role="status"></span><button type="button" id="dismiss" aria-label="关闭搜索结果"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div><div id="places"></div></div>
+  </form>
+  <div class="mast-end"><span id="views" hidden></span><button id="help" class="quiet"><svg class="i" aria-hidden="true"><use href="#i-help"/></svg><span>使用指南</span></button></div>
+</header>
+<main id="workspace">
+  <div id="map" aria-label="交互地图，可用方向键平移"></div><div class="crosshair" aria-hidden="true" hidden></div>
+  <div class="north" aria-label="地图上方为北"><span>N</span><b aria-hidden="true"></b></div>
+  <button id="sample-toggle" class="map-chip" hidden aria-pressed="true"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span>北航示例</span><span class="switch" aria-hidden="true"></span></button>
+  <section id="inspector" class="inspector" aria-label="对象属性" hidden>
+    <div class="sheet-head"><div class="sheet-symbol"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg></div><h2 id="tool-title"></h2><button class="quiet close" id="close-sheet" aria-label="收起属性"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="summary"><span id="geometry-summary"></span><small id="size"></small></div>
+    <label id="name-label" for="feature-name">围栏名称</label><input id="feature-name" maxlength="128">
+    <div id="rest" class="row"><button id="edit"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>编辑顶点</button><button id="fit">定位</button>
+    <details class="more"><summary aria-label="更多操作">•••</summary><div><button id="start"></button><button id="clear"></button></div></details></div>
+    <div class="export"><div id="format-row"><label for="format">导出格式</label><select id="format"><option value="device">指南针 · WGS84</option><option value="general">通用 GeoJSON · WGS84</option><option value="legacy">高德回放 · GCJ-02</option></select></div>
+      <p id="export-hint"></p><div class="row"><button id="copy" class="solid"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>复制 GeoJSON</button><button id="preview">预览</button></div></div>
+  </section>
+  <div class="work-bottom">
+    <div id="message" role="status" aria-live="polite"></div>
+    <div class="dock" id="dock" role="group" aria-label="地图工具">
+      <button id="fence-tab" class="dock-main"><svg class="i" aria-hidden="true"><use href="#i-draw"/></svg><span>绘制围栏</span></button>
+      <button id="target-tab"><svg class="i" aria-hidden="true"><use href="#i-target"/></svg><span>放置目标点</span></button>
+    </div>
+    <div id="active" class="active-dock" hidden>
+      <div class="mode-head"><span class="ink-dot"></span><strong id="mode-label"></strong><span id="hint"></span></div>
+      <div class="active-actions"><button id="finish" class="dock-main"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>完成</button><button id="use-center"><svg class="i" aria-hidden="true"><use href="#i-center"/></svg>取中心</button>
+      <button id="undo"><svg class="i" aria-hidden="true"><use href="#i-undo"/></svg>撤销</button><button id="cancel">取消</button></div>
+      <details id="vertex-tools" hidden><summary>按编号调整顶点</summary><div class="row"><select id="vertex" aria-label="顶点"></select><button id="replace-vertex">移到中心</button><button id="delete-vertex">移除</button></div></details>
+    </div>
+  </div>
+</main>
+<dialog id="help-dialog"><h2>把地图上的位置带进指南针</h2><ol><li>搜索地点或输入「经度, 纬度」。</li><li>点「绘制围栏」，沿边界逐点圈选后完成；也可以点「放置目标点」，在地图上点一下。</li><li>复制 GeoJSON，连接指南针 Wi-Fi，在设备配置页粘贴并应用。</li></ol><p>指南针支持 3–16 个顶点。绘制时用 Ctrl / ⌘ + Z 撤销、Enter 完成、Esc 取消。刷新前请复制数据。</p><form method="dialog"><button class="solid">知道了</button></form></dialog>
+<dialog id="json-dialog" aria-labelledby="json-title"><h2 id="json-title">GeoJSON 数据</h2><p>可全选下方内容手动复制。</p><textarea id="json-text" aria-label="GeoJSON" readonly spellcheck="false"></textarea><form method="dialog"><button>关闭</button></form></dialog>
+<dialog id="clear-dialog" aria-labelledby="clear-title"><h2 id="clear-title"></h2><p>如需保留，请先复制 GeoJSON。</p><form method="dialog" class="row"><button value="cancel" autofocus>保留</button><button value="clear">确认清除</button></form></dialog>
+<noscript>请启用 JavaScript 以使用地图工具。</noscript>
+</body></html>

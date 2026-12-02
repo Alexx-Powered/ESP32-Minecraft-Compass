@@ -17,6 +17,8 @@ gpt6.2astra自动审核更新版
 
 ## 手机配置
 
+联网时可以先打开[围栏工作台项目](fence-studio/README.md)，在 OpenStreetMap 上画多边形或放置 Target，再复制 GeoJSON 到指南针。
+
 上电后连接热点 `MCCompass-XXXX`，默认密码是 `compass123`，在浏览器打开 [192.168.4.1](http://192.168.4.1)。可以手填目标经纬度，或导入 WGS84 GeoJSON。配置页还能保存两个多边形围栏，显示当前位置在围栏内还是围栏外。目标和围栏断电后保留。[目标样例](docs/examples/target.geojson) · [围栏样例](docs/examples/beihang-fence.geojson)
 
 ## 校准
