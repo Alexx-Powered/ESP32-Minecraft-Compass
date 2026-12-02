@@ -35,6 +35,8 @@ gpt6.2astra自动审核更新版
 
 GPS 的 RX 接 GPIO3，TX 接 GPIO4。灯阵从第一颗的 DIN 接入，开发板和各模块共地。[原板引脚图](docs/assets/esp32-s3-supermini-pinout.jpeg) · [引脚与安装角度配置](main/app_config.h)
 
+外壳沿指南针贴图的像素台阶收边，面盖用黑、灰、白三色叠印，56 颗灯各有一个隔光格。[外壳预览、3MF 和装配说明](hardware/enclosure/README.md)
+
 在 ESP-IDF 5.5.5 终端进入工程目录，把 `PORT` 换成开发板串口。
 
 ```sh
