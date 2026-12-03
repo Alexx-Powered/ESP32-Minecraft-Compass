@@ -275,17 +275,21 @@ test('StudioMap falls back to the OSM policy URL, preserves geometry, and places
   assert.equal(states.at(-1).mode,'placing-target');
   controller.cancel();
   assert.deepEqual(states.at(-1).target,[116.3414,39.9802]);
-  controller.place();
   leaflet.map.fire('click',{latlng:{lng:116.71,lat:40.41}});
   assert.deepEqual(states.at(-1).target,[116.71,40.41]);
   assert.equal(states.at(-1).mode,'idle');
 
   controller.draw();
-  controller.addPointAtCenter();
+  leaflet.map.fire('click',{latlng:{lng:116.73,lat:40.42}});
+  assert.deepEqual(states.at(-1).target,[116.71,40.41]);
   assert.equal(controller.committedLayer.layers.length > 0, true);
   assert.equal(controller.cancel(), true);
   assert.deepEqual(states.at(-1).points, source);
   assert.deepEqual(states.at(-1).target, [116.71, 40.41]);
+  controller.edit();
+  leaflet.map.fire('click',{latlng:{lng:116.74,lat:40.43}});
+  assert.deepEqual(states.at(-1).target,[116.71,40.41]);
+  controller.cancel();
 
   assert.equal(controller.fit('target'), true);
   assert.deepEqual(controller.centerPoint(), [116.71, 40.41]);

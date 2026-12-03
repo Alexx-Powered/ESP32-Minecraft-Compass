@@ -373,7 +373,7 @@ export class StudioMap {
         return;
       }
       this._appendDrawPoint(point);
-    } else if (this.mode === 'placing-target') {
+    } else if (this.mode === 'placing-target' || (this.mode === 'idle' && this.target)) {
       // A tap can interrupt a fling. Freeze that view before converting the
       // actual screen pixel to WGS84 so the pin stays under the finger.
       this.map.stop?.();
@@ -442,7 +442,7 @@ export class StudioMap {
       this.transaction = null;
       this._renderTarget();
       this._emit();
-      this._message(replacing ? '目标点位置已更新。' : '目标点已放置。');
+      this._message(replacing ? '目标点已移动。' : '目标点已放置，再点地图可移动。');
       return true;
     } catch (error) {
       this._message(error.message);
@@ -584,8 +584,8 @@ export class StudioMap {
       keyboard: this.mode === 'idle',
       interactive: this.mode === 'idle',
       opacity: this.mode === 'placing-target' ? 0.5 : 1,
-      title: '更改目标点位置',
-      alt: '更改目标点位置',
+      title: '查看目标点',
+      alt: '查看目标点',
     }).addTo(this.targetLayer);
     marker.on('click', () => {
       if (this.mode === 'idle') this.onTargetSelect?.();

@@ -55,15 +55,14 @@ function render() {
     selector.selectedIndex = index;
     $('delete-vertex').disabled = state.points.length <= 3;
   }
-  $('edit').hidden = !has;
-  $('edit').querySelector('span').textContent = fence ? '编辑顶点' : '更改位置';
+  $('edit').hidden = !fence || !has;
   $('fit').hidden = $('clear').hidden = !has;
   $('fit').textContent = fence ? '定位至围栏' : '定位至目标';
   $('clear').textContent = fence ? '清除围栏' : '清除目标';
   $('start').hidden = !fence;
   $('start').textContent = '重新绘制';
   $('mode-label').textContent = state.mode === 'editing' ? '调整边界' :
-    pickingTarget ? (state.target ? '点地图选择新位置' : '点地图放置目标点') : '点地图添加顶点';
+    pickingTarget ? '点地图放置目标点' : '点地图添加顶点';
   $('hint').hidden = pickingTarget;
   $('hint').textContent = state.points.length+' 个顶点';
   if (pickingTarget) $('map').setAttribute('aria-describedby','mode-label');
@@ -116,15 +115,15 @@ try {
     if (finished) sheetOpen = true;
     state = next; render();
     if (finished && !$('inspector').hidden) fitObject(finishedTarget);
-    if (finishedTarget) $(next.target ? 'edit' : 'target-tab').focus({preventScroll:true});
-  }, say, {basemapOptions, onTargetSelect() { switchTo('target'); action('place'); }});
+    if (finishedTarget) $(next.target ? 'map' : 'target-tab').focus({preventScroll:true});
+  }, say, {basemapOptions, onTargetSelect() { openTool('target'); }});
 } catch { say('地图初始化失败，请刷新页面重试。', true); }
 render();
 if (location.hash === '#styles') $('style-panel').showPopover?.();
 function openTool(subject) {
   switchTo(subject);
   if (subject === 'fence' ? state.points.length : state.target) {
-    sheetOpen = true; render(); fitObject();
+    sheetOpen = true; render(); fitObject(subject === 'target');
   } else action(subject === 'fence' ? 'draw' : 'place');
 }
 $('fence-tab').onclick = () => openTool('fence');
@@ -167,7 +166,7 @@ loadSample().catch(()=>{});
 $('feature-name').oninput = e => { names[kind] = e.target.value; render(); };
 $('format').onchange = () => { say(''); render(); };
 $('start').onclick = () => action('draw');
-$('edit').onclick = () => action(kind === 'target' ? 'place' : 'edit');
+$('edit').onclick = () => action('edit');
 for (const method of ['cancel','finish','undo']) $(method).onclick = () => action(method);
 function fitObject(keepZoom = false) {
   dismissSearch();
