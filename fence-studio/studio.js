@@ -42,7 +42,6 @@ function render() {
   $('undo').hidden = !['drawing','editing'].includes(state.mode);
   $('undo').disabled = !state.points.length;
   $('use-center').hidden = state.mode !== 'drawing';
-  document.querySelector('.crosshair').hidden = !busy;
   $('vertex-tools').hidden = state.mode !== 'editing';
   if (state.mode === 'editing') {
     const selector = $('vertex');

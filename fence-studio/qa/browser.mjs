@@ -52,6 +52,7 @@ try {
   assert.equal(await page.locator('#sample-toggle').getAttribute('aria-pressed'),'false');
   const map=page.locator('#map');
   const expectTool = async tool => {
+    assert.equal(await page.locator('.crosshair').count(),0);
     for (const id of ['fence','target']) {
       const button=page.locator('#'+id+'-tab');
       assert.ok(await button.isVisible());
@@ -84,6 +85,7 @@ try {
   assert.equal(fence.geometry.coordinates[0].length,4);
   assert.equal(fence.properties.coordinateSystem,'WGS84');
   await page.locator('#edit').click();
+  await expectTool('fence');
   await page.locator('#vertex-tools summary').click();
   await page.locator('#vertex').selectOption('1'); await page.locator('#replace-vertex').click();
   await page.locator('#cancel').click();
@@ -112,7 +114,6 @@ try {
     // Wait for any inertia before tapping the new location.
     await page.waitForFunction(() => !document.querySelector('.leaflet-pan-anim'));
   };
-  assert.equal(await page.locator('.crosshair').isVisible(),false);
   assert.equal(await page.locator('#use-center').isVisible(),false);
   await pan();
   assert.equal(await page.locator('#inspector').isVisible(),false);

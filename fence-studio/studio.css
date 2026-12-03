@@ -83,7 +83,6 @@ kbd {border:1px solid var(--line);background:#fafbf7;min-width:20px;text-align:c
 .map-chip[aria-pressed=true] .switch {background:#3d6b58}.map-chip[aria-pressed=true] .switch:after {left:13px}
 .leaflet-tooltip.sample-label {background:#fdfaf0;color:#354c40;border:1px solid #5c78604d;border-radius:6px;padding:4px 9px;box-shadow:0 1px 4px #273a2318;font:600 12px/1.4 system-ui,sans-serif;letter-spacing:.02em}
 .leaflet-tooltip.sample-label:before {display:none}
-.crosshair {pointer-events:none;position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:16px;height:16px;background:linear-gradient(var(--ink),var(--ink)) center/2px 100% no-repeat,linear-gradient(var(--ink),var(--ink)) center/100% 2px no-repeat;filter:drop-shadow(0 0 2px white)}
 .picking-target #active {min-width:0}
 .picking-target .mode-head {margin:0;border:0;padding:.25rem .6rem}
 #workspace {--dock-bottom:max(2.35rem,env(safe-area-inset-bottom));--above-dock:calc(var(--dock-bottom) + 65px)}
