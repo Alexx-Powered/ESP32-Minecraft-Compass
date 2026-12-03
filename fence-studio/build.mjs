@@ -2,6 +2,7 @@ import { cp, mkdir, copyFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { build } from 'esbuild';
+import { DEFAULT_STYLE, STYLE_IDS } from './styles.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const out = path.join(root, 'dist');
@@ -11,6 +12,7 @@ await mkdir(vendor, { recursive: true });
 for (const name of ['index.html', 'studio.css']) {
   await copyFile(path.join(root, name), path.join(out, name));
 }
+await cp(path.join(root, 'style-previews'), path.join(out, 'style-previews'), { recursive: true });
 const leaflet = path.join(root, 'node_modules', 'leaflet');
 for (const name of ['leaflet.js', 'leaflet.css', 'leaflet.js.map', 'images']) {
   await cp(path.join(leaflet, 'dist', name), path.join(vendor, name), { recursive: true });
@@ -39,9 +41,11 @@ await copyFile(path.join(maplibre, 'LICENSE.txt'), path.join(vendor, 'MapLibre-G
 await copyFile(path.join(maplibreAdapter, 'LICENSE'), path.join(vendor, 'MapLibre-GL-Leaflet-LICENSE.txt'));
 const config = {
   counter: process.env.FENCE_COUNTER_URL || '',
-  search: process.env.FENCE_SEARCH_URL ?? 'https://photon.komoot.io/api/'
+  search: process.env.FENCE_SEARCH_URL ?? 'https://photon.komoot.io/api/',
+  defaultStyle: process.env.FENCE_DEFAULT_STYLE || DEFAULT_STYLE,
 };
-for (const endpoint of Object.values(config).filter(Boolean)) {
+if (!STYLE_IDS.includes(config.defaultStyle)) throw new Error('Unknown FENCE_DEFAULT_STYLE: ' + config.defaultStyle);
+for (const endpoint of [config.search, config.counter].filter(Boolean)) {
   const url = new URL(endpoint);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
     throw new Error('Public service endpoints must be HTTPS URLs without credentials, query or fragment.');

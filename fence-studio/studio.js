@@ -3,6 +3,7 @@ import { StudioMap } from './map.js';
 import { makeFence, makeGeneralFence, makeTarget } from './geo.js';
 import { legacyFence } from './legacy.js';
 import { findPlaces } from './search.js';
+import { createStylePicker } from './style-picker.js';
 
 const $ = id => document.getElementById(id);
 const names = { fence: '', target: '' };
@@ -100,15 +101,17 @@ function action(method, ...args) {
     }
   } catch (e) { say(e.message, true); }
 }
+const basemapOptions = createStylePicker(config.defaultStyle, id => studio?.basemap.setStyle(id));
 try {
   studio = new StudioMap($('map'), next => {
     const finished = state.mode !== 'idle' && next.mode === 'idle';
     if (finished) sheetOpen = true;
     state = next; render();
     if (finished && !$('inspector').hidden) fitObject();
-  }, say);
+  }, say, {basemapOptions});
 } catch { say('地图初始化失败，请刷新页面重试。', true); }
 render();
+if (location.hash === '#styles') $('style-panel').showPopover?.();
 function openTool(subject) {
   switchTo(subject);
   if (subject === 'fence' ? state.points.length : state.target) {
@@ -133,7 +136,7 @@ async function loadSample() {
   if (!res.ok) return;
   const feature = await res.json();
   sampleLayer = window.L.geoJSON(feature, {interactive:false,style:{
-    color:'#406d58', weight:2.4, dashArray:'6 4', fillColor:'#7daa87',fillOpacity:.18
+    className:'sample-outline', color:'#406d58', weight:2.4, dashArray:'6 4', fillColor:'#7daa87',fillOpacity:.18
   }});
   const center = sampleLayer.getBounds().getCenter();
   window.L.tooltip({direction:'center',permanent:true,className:'sample-label'}).setLatLng(center)
@@ -192,6 +195,7 @@ $('copy').onclick = async () => {
 };
 // Preserve browser editing shortcuts when focus is in a text field or dialog.
 document.addEventListener('keydown', e => {
+  if (e.target.closest('#style-panel') || $('style-panel').matches(':popover-open')) return;
   if (e.key === '/' && !e.target.closest('input,textarea,select,dialog') && !document.querySelector('dialog[open]')) {
     e.preventDefault(); $('query').focus(); return;
   }

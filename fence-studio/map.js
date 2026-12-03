@@ -477,6 +477,7 @@ export class StudioMap {
     else if (points.length >= 2) this.L.polyline(points.map(toLatLng), style).addTo(layer);
     points.forEach(point => {
       this.L.circleMarker(toLatLng(point), {
+        className: 'fence-outline',
         radius: 4,
         color: style.color,
         weight: 2,
@@ -490,14 +491,14 @@ export class StudioMap {
   _renderCommitted() {
     this.committedLayer.clearLayers();
     this._drawLineOrPolygon(this.committedLayer, this.points, {
-      color: '#ac492d', weight: 3, fillColor: '#f38b52', fillOpacity: 0.23,
+      className: 'fence-outline', color: '#ac492d', weight: 3, fillColor: '#f38b52', fillOpacity: 0.23,
     });
   }
 
   _renderDraft() {
     this.draftLayer.clearLayers();
     this._drawLineOrPolygon(this.draftLayer, this.draftPoints, {
-      color: '#ad4d2b', weight: 3, dashArray: '7 5', fillColor: '#f38b52', fillOpacity: 0.16,
+      className: 'fence-outline', color: '#ad4d2b', weight: 3, dashArray: '7 5', fillColor: '#f38b52', fillOpacity: 0.16,
     });
   }
 

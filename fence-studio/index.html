@@ -14,8 +14,16 @@
     <div class="search-row"><button id="search-button" aria-label="搜索地点"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg></button><input id="query" type="search" aria-label="地名或经纬度" maxlength="160" placeholder="搜索地点或粘贴经纬度" required><kbd aria-hidden="true">/</kbd></div>
     <div id="results" hidden><div class="result-heading"><span id="search-state" role="status"></span><button type="button" id="dismiss" aria-label="关闭搜索结果"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div><div id="places"></div></div>
   </form>
-  <div class="mast-end"><span id="views" hidden></span><button id="help" class="quiet"><svg class="i" aria-hidden="true"><use href="#i-help"/></svg><span>使用指南</span></button></div>
+  <div class="mast-end"><span id="views" hidden></span>
+    <button id="style-trigger" popovertarget="style-panel" aria-label="底图风格"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg>底图风格</button>
+    <button id="help" class="quiet" aria-label="使用指南"><svg class="i" aria-hidden="true"><use href="#i-help"/></svg><span>使用指南</span></button></div>
 </header>
+<section id="style-panel" popover="auto" aria-labelledby="style-title">
+  <div class="style-head"><h2 id="style-title">底图风格</h2><button class="quiet close" popovertarget="style-panel" popovertargetaction="hide" aria-label="关闭底图风格"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div id="style-list" role="radiogroup" aria-labelledby="style-title"></div>
+  <div class="style-foot"><span id="style-status" role="status"></span><button id="style-reset" class="quiet">跟随站点默认</button></div>
+  <small class="style-credit">北京什刹海 · <a href="https://openfreemap.org/">OpenFreeMap</a> / <a href="https://openmaptiles.org/">OpenMapTiles</a> / <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a></small>
+</section>
 <main id="workspace">
   <div id="map" aria-label="交互地图，可用方向键平移"></div><div class="crosshair" aria-hidden="true" hidden></div>
   <div class="north" aria-label="地图上方为北"><span>N</span><b aria-hidden="true"></b></div>

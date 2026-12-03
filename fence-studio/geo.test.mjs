@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { areaSquareMeters, makeFence, makeGeneralFence, makeTarget } from './geo.js';
 import { StudioMap } from './map.js';
 import { BasemapController, basemapUrls } from './basemap.js';
+import { DEFAULT_STYLE, STYLE_IDS } from './styles.js';
 
 const square = [[116.32, 40], [116.33, 40], [116.33, 40.01], [116.32, 40.01]];
 
@@ -324,13 +325,28 @@ test('StudioMap exposes vertex edits and midpoint click/drag insertion without d
 
 class FakeGLMap extends Evented {
   layoutCalls = [];
+  styleRequests = [];
+  styleOptions = [];
+  styleLoaded = false;
   style = { layers: [
     { id: 'place-label', type: 'symbol', layout: { 'text-field': ['get', 'name:latin'] } },
     { id: 'road-shield', type: 'symbol', layout: { 'text-field': ['get', 'ref'] } },
   ] };
 
   getStyle() { return this.style; }
+  isStyleLoaded() { return this.styleLoaded; }
   setLayoutProperty(...args) { this.layoutCalls.push(args); }
+  setStyle(url, options) {
+    this.styleRequests.push(url);
+    this.styleOptions.push(options);
+    this.style = { url, layers: this.style?.layers || [] };
+    this.styleLoaded = false;
+    return this;
+  }
+  fire(name, event = {}) {
+    if (name === 'style.load') this.styleLoaded = true;
+    return super.fire(name, event);
+  }
 }
 
 function fakeMaplibreModules() {
@@ -348,13 +364,15 @@ function fakeMaplibreModules() {
   return { modules: { maplibre, maplibreGL }, glMap, layers, workerUrls };
 }
 
-test('BasemapController loads Positron, keeps Leaflet overlays, and prefers Chinese labels', async t => {
+test('BasemapController loads the default style, keeps Leaflet overlays, and prefers Chinese labels', async t => {
   const leaflet = makeFakeLeaflet();
   const map = new FakeMap();
   const overlay = new FakeGroup().addTo(map);
   const fake = fakeMaplibreModules();
+  const styleStates = [];
   const controller = new BasemapController(map, {
     L: leaflet.L,
+    onStyleState: state => styleStates.push(state),
     loadModules: async () => fake.modules,
     canUseWebGL2: () => true,
     workerUrl: '/vendor/maplibre-gl-worker.mjs',
@@ -364,7 +382,9 @@ test('BasemapController loads Positron, keeps Leaflet overlays, and prefers Chin
 
   await controller.ready;
   assert.equal(controller.state, 'loading');
-  assert.equal(fake.layers[0].options.style, 'https://tiles.openfreemap.org/styles/positron');
+  assert.equal(controller.styleId, DEFAULT_STYLE);
+  assert.equal(fake.layers[0].options.style, basemapUrls.openFreeMapStyles[DEFAULT_STYLE]);
+  assert.deepEqual(styleStates[0], { styleId: DEFAULT_STYLE, state: 'loading' });
   assert.deepEqual(fake.workerUrls, ['/vendor/maplibre-gl-worker.mjs']);
   fake.glMap.fire('style.load');
   assert.equal(fake.glMap.layoutCalls.length, 1);
@@ -373,9 +393,133 @@ test('BasemapController loads Positron, keeps Leaflet overlays, and prefers Chin
   ]);
   fake.glMap.fire('load');
   assert.equal(controller.state, 'openfreemap');
+  assert.deepEqual(styleStates.at(-1), { styleId: DEFAULT_STYLE, state: 'openfreemap' });
   assert.ok(map.attributions.has(basemapUrls.openFreeMapAttribution));
   assert.ok(map.hasLayer(overlay));
   assert.equal(leaflet.tiles.length, 0);
+});
+
+test('BasemapController reports the initial style when it finished before listeners were attached', async t => {
+  const leaflet = makeFakeLeaflet();
+  const map = new FakeMap();
+  const fake = fakeMaplibreModules();
+  fake.glMap.styleLoaded = true;
+  const styleStates = [];
+  const controller = new BasemapController(map, {
+    L: leaflet.L,
+    onStyleState: state => styleStates.push(state),
+    loadModules: async () => fake.modules,
+    canUseWebGL2: () => true,
+    startupTimeoutMs: 60_000,
+  });
+  t.after(() => controller.destroy());
+  await controller.ready;
+
+  assert.equal(controller.state, 'openfreemap');
+  assert.deepEqual(styleStates.at(-1), { styleId: DEFAULT_STYLE, state: 'openfreemap' });
+  assert.equal(fake.glMap.layoutCalls.length, 1);
+  assert.ok(map.attributions.has(basemapUrls.openFreeMapAttribution));
+});
+
+test('BasemapController switches all styles, ignores stale loads, and preserves the map view and overlays', async t => {
+  const leaflet = makeFakeLeaflet();
+  const map = new FakeMap().setView([40.1, 116.4], 13);
+  const overlay = new FakeGroup();
+  const polygon = new FakeLayer(square);
+  overlay.addLayer(polygon);
+  overlay.addTo(map);
+  const fake = fakeMaplibreModules();
+  const styleStates = [];
+  const controller = new BasemapController(map, {
+    L: leaflet.L,
+    onStyleState: state => styleStates.push(state),
+    loadModules: async () => fake.modules,
+    canUseWebGL2: () => true,
+    startupTimeoutMs: 60_000,
+  });
+  t.after(() => controller.destroy());
+  await controller.ready;
+  fake.glMap.fire('style.load', { style: fake.glMap.style });
+
+  for (const id of STYLE_IDS.filter(value => value !== DEFAULT_STYLE)) {
+    assert.equal(controller.setStyle(id), true);
+    assert.equal(controller.styleId, id);
+    assert.equal(controller.state, 'loading');
+    assert.equal(fake.glMap.styleRequests.at(-1), basemapUrls.openFreeMapStyles[id]);
+    assert.deepEqual(fake.glMap.styleOptions.at(-1), { diff: false });
+    fake.glMap.fire('style.load', { style: fake.glMap.style });
+    assert.equal(controller.state, 'openfreemap');
+  }
+
+  assert.equal(controller.setStyle('liberty'), true);
+  const obsoleteStyle = fake.glMap.style;
+  assert.equal(controller.setStyle('dark'), true);
+  assert.equal(controller.state, 'loading');
+  fake.glMap.fire('style.load', { style: obsoleteStyle });
+  assert.equal(controller.state, 'loading');
+  fake.glMap.fire('style.load', { style: fake.glMap.style });
+  assert.equal(controller.state, 'openfreemap');
+  assert.equal(controller.setStyle('osm'), false);
+
+  assert.deepEqual(map.center, { lat: 40.1, lng: 116.4 });
+  assert.equal(map.zoom, 13);
+  assert.ok(map.hasLayer(overlay));
+  assert.deepEqual(polygon.position, square);
+  assert.equal(fake.layers.length, 1);
+  assert.deepEqual(styleStates.at(-1), { styleId: 'dark', state: 'openfreemap' });
+  assert.ok(map.attributions.has(basemapUrls.openFreeMapAttribution));
+  assert.equal(leaflet.tiles.length, 0);
+});
+
+test('BasemapController uses the latest style selected before MapLibre finishes initializing', async t => {
+  const leaflet = makeFakeLeaflet();
+  const map = new FakeMap();
+  const fake = fakeMaplibreModules();
+  let resolveModules;
+  const modulesReady = new Promise(resolve => { resolveModules = resolve; });
+  const controller = new BasemapController(map, {
+    L: leaflet.L,
+    loadModules: () => modulesReady,
+    canUseWebGL2: () => true,
+    startupTimeoutMs: 60_000,
+  });
+  t.after(() => controller.destroy());
+
+  assert.equal(controller.setStyle('liberty'), true);
+  assert.equal(controller.setStyle('fiord'), true);
+  resolveModules(fake.modules);
+  await controller.ready;
+
+  assert.equal(fake.layers.length, 1);
+  assert.equal(fake.layers[0].options.style, basemapUrls.openFreeMapStyles.fiord);
+  fake.glMap.fire('style.load', { style: fake.glMap.style });
+  assert.equal(controller.state, 'openfreemap');
+  assert.equal(controller.styleId, 'fiord');
+});
+
+test('BasemapController falls back to OSM when a requested style swap throws', async t => {
+  const leaflet = makeFakeLeaflet();
+  const map = new FakeMap();
+  const fake = fakeMaplibreModules();
+  const styleStates = [];
+  const controller = new BasemapController(map, {
+    L: leaflet.L,
+    onStyleState: state => styleStates.push(state),
+    loadModules: async () => fake.modules,
+    canUseWebGL2: () => true,
+    startupTimeoutMs: 60_000,
+  });
+  t.after(() => controller.destroy());
+  await controller.ready;
+  fake.glMap.fire('style.load', { style: fake.glMap.style });
+  fake.glMap.setStyle = () => { throw new Error('style swap failed'); };
+
+  assert.equal(controller.setStyle('fiord'), true);
+  assert.equal(controller.styleId, 'fiord');
+  assert.equal(controller.state, 'osm');
+  assert.equal(fake.layers[0].removed, true);
+  assert.equal(leaflet.tile.options.url, basemapUrls.osmTiles);
+  assert.deepEqual(styleStates.at(-1), { styleId: 'fiord', state: 'osm' });
 });
 
 test('BasemapController skips the GL adapter when WebGL2 probing fails', async t => {
@@ -452,4 +596,13 @@ test('BasemapController falls back after repeated OpenFreeMap errors without rem
   assert.equal(leaflet.tile.options.url, basemapUrls.osmTiles);
   assert.ok(map.hasLayer(overlay));
   assert.equal(messages.length, 1);
+
+  assert.equal(controller.setStyle('bright'), true);
+  assert.equal(controller.state, 'loading');
+  assert.equal(fake.layers.length, 2);
+  assert.equal(fake.layers[1].options.style, basemapUrls.openFreeMapStyles.bright);
+  fake.glMap.fire('style.load', { style: fake.glMap.style });
+  assert.equal(controller.state, 'openfreemap');
+  assert.equal(map.hasLayer(leaflet.tile), false);
+  assert.ok(map.hasLayer(overlay));
 });

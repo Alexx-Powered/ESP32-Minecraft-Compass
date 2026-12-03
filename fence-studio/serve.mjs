@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 const root = new URL('./dist/', import.meta.url);
 const mime = {html:'text/html; charset=utf-8', js:'text/javascript; charset=utf-8',
   mjs:'text/javascript; charset=utf-8', css:'text/css; charset=utf-8', png:'image/png',
-  geojson:'application/geo+json', json:'application/json', map:'application/json', txt:'text/plain'};
+  geojson:'application/geo+json', json:'application/json', map:'application/json', txt:'text/plain', jpg:'image/jpeg'};
 
 // Windows MIME registry entries sometimes serve .js as text/plain. ES modules
 // require an explicit JavaScript MIME type, as on the production Pages host.

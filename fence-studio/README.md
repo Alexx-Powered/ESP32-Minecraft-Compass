@@ -1,6 +1,6 @@
 # 围栏工作台
 
-用浏览器在 OpenFreeMap Positron 地图上绘制围栏和目标点，为 Minecraft 指南针生成 GeoJSON。页面由 GitHub Pages 提供，地图编辑和导出在本地执行。浏览计数可单独接入 Cloudflare Workers Free。
+用浏览器在 OpenFreeMap 地图上绘制围栏和目标点，为 Minecraft 指南针生成 GeoJSON。页面可部署至 GitHub Pages，地图编辑和导出在本地执行。浏览计数可单独接入 Cloudflare Workers Free。
 
 ## 使用
 
@@ -11,6 +11,18 @@
 指南针使用 3–16 个顶点的简单多边形、一个闭合外环、经纬跨度各不超过 2°，名称最多 128 个 UTF-8 字节，每次导入最多 3072 字节。通用 WGS84 导出供其他 GIS 工具使用；高德回放选项仅执行本地近似坐标转换。设备导出和 Target 始终使用地图拾取的 WGS84 经纬度。
 
 ## 运行和发布
+
+点页面右上角的「底图风格」可以对着当前围栏切换地图。五张预览图均取自北京什刹海。浏览器会记住个人选择，点「跟随站点默认」可恢复站点设置。初始默认是公园绿（Liberty）。
+
+| 底图 | 发布时的值 |
+| --- | --- |
+| 素描灰 | `positron` |
+| 公园绿 | `liberty` |
+| 明亮街道 | `bright` |
+| 峡湾蓝 | `fiord` |
+| 午夜黑 | `dark` |
+
+站主可在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 中设置 `FENCE_DEFAULT_STYLE`。发布工作流的 **default_style** 保持 `repository` 即可沿用该设置，也可在运行工作流时为本次发布选择其他样式。下次发布生效，已有个人偏好的访客继续使用自己的选择。本地构建也支持同名环境变量。
 
 在本目录用 Node.js 24 运行：
 
@@ -39,7 +51,7 @@ GitHub 仓库 **Settings → Pages → Source** 选择 **GitHub Actions**，再�
 
 ## 地图与搜索服务
 
-- 默认底图使用 OpenFreeMap Positron，无需注册或 API Key。适配器优先显示地图数据提供的简体中文名称，缺少中文字段时保留底图原标签。署名显示 OpenFreeMap、OpenMapTiles 与 OpenStreetMap。[OpenFreeMap](https://openfreemap.org/) · [Positron 接入说明](https://openfreemap.org/quick_start/) · [OpenMapTiles 名称字段](https://openmaptiles.org/docs/schema/)
+- 五套矢量底图均使用 OpenFreeMap，无需注册或 API Key。适配器优先显示地图数据提供的中文名称，缺少中文字段时保留原标签。底图与样式预览标注 OpenFreeMap、OpenMapTiles 与 OpenStreetMap。[OpenFreeMap](https://openfreemap.org/) · [官方样式](https://openfreemap.org/quick_start/) · [OpenMapTiles 名称字段](https://openmaptiles.org/docs/schema/)
 - 浏览器不支持 WebGL、OpenFreeMap 样式/瓦片持续报错或初始化超时后，会自动切换 OSM 官方标准瓦片 `https://tile.openstreetmap.org/{z}/{x}/{y}.png`，并通过页面状态提示用户。OSM 底图保留署名、Referer 和浏览器正常缓存；请勿预取或用该服务制作离线地图包。公共服务有公平使用限制，无可用性保证。[OSM 瓦片使用政策](https://operations.osmfoundation.org/policies/tiles/)
 - 构建将 `docs/examples/beihang-fence.geojson` 作为单独资源复制到发布目录。它仅供界面开关显示为参考图层，不会自动装入用户围栏、Target、编辑状态或导出数据。
 - 地名仅在点击搜索时发给 Photon。经纬度与内置校区名称在本地处理。同一标签页缓存已取得的查询结果。公共 Photon 适合适量访问，大流量部署应换成可承担该流量的兼容实例。构建前设置 `FENCE_SEARCH_URL` 为兼容实例的 HTTPS 搜索路径；设置为空字符串即可仅保留本地搜索。[Photon 使用说明](https://github.com/komoot/photon#search-api)

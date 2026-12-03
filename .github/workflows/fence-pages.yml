@@ -1,5 +1,18 @@
 name: Publish fence studio to Pages
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      default_style:
+        description: 新访客默认底图（repository 使用仓库变量）
+        type: choice
+        default: repository
+        options:
+          - repository
+          - positron
+          - liberty
+          - bright
+          - fiord
+          - dark
 
 permissions:
   contents: read
@@ -27,6 +40,7 @@ jobs:
       - run: npm run build
         env:
           FENCE_COUNTER_URL: ${{ vars.FENCE_COUNTER_URL }}
+          FENCE_DEFAULT_STYLE: ${{ inputs.default_style != 'repository' && inputs.default_style || vars.FENCE_DEFAULT_STYLE }}
       - run: npx --no-install playwright-core install --with-deps chromium
       - run: npm run test:browser
       - uses: actions/upload-pages-artifact@v3

@@ -37,7 +37,7 @@ try {
   page.setDefaultTimeout(6500);
   const errors=[]; page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/config.js',r=>r.fulfill({contentType:'text/javascript',body:
-    'export default {search:"",counter:"'+base+'/api/view"};'}));
+    'export default {search:"",counter:"'+base+'/api/view",defaultStyle:"bright"};'}));
   // Geometry gestures do not require tiles. Avoid fetching public basemaps on each test run.
   await page.route('https://tile.openstreetmap.org/**',r=>r.fulfill({contentType:'image/png',
     body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+dPykAAAAASUVORK5CYII=','base64')}));
@@ -54,6 +54,12 @@ try {
   assert.equal(await page.locator('#inspector').isVisible(),false);
   await page.locator('#fence-tab').click();
   for(const [x,y] of [[280,240],[430,240],[395,370],[310,375]]) await map.click({position:{x,y}});
+  await page.locator('#style-trigger').click();
+  assert.equal(await page.locator('#style-list input:checked').inputValue(), 'bright');
+  await page.locator('.style-card').filter({hasText:'峡湾蓝'}).click();
+  assert.equal(await page.locator('#style-status').innerText(), '当前显示标准地图');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#hint').innerText(), '4 个顶点');
   await page.locator('#undo').click(); await page.locator('#finish').click();
   await page.locator('#feature-name').fill('测试围栏');
   const readFeature=async()=>{
@@ -102,6 +108,11 @@ try {
   rejects=true;
   await page.reload(); await page.locator('#fence-tab').click();
   assert(await page.locator('#cancel').isVisible());
+  await page.locator('#style-trigger').click();
+  assert.equal(await page.locator('#style-list input:checked').inputValue(), 'fiord');
+  await page.locator('#style-reset').click();
+  assert.equal(await page.locator('#style-list input:checked').inputValue(), 'bright');
+  await page.keyboard.press('Escape');
   assert.equal(await page.locator('#views').isVisible(),false);
   const deviceHtml=await readFile(new URL('../../main/config_page.html',import.meta.url),'utf8');
   const disabled={type:'Feature',properties:{name:'',enabled:false,coordinateSystem:'WGS84'},geometry:null};
