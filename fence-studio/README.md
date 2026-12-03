@@ -2,6 +2,8 @@
 
 用浏览器在 OpenFreeMap 地图上绘制围栏和目标点，为 Minecraft 指南针生成 GeoJSON。页面可部署至 GitHub Pages，地图编辑和导出在本地执行。浏览计数可单独接入 Cloudflare Workers Free。
 
+[打开正式工作台](https://alexxpowered.top/fence-studio/)
+
 ## 使用
 
 1. 手机联网打开工作台。搜索学校、地址或粘贴 WGS84 坐标，顺序为 **经度, 纬度**。例如输入“北航”可直接定位学院路校区。地址搜索结果用于移动视图。
@@ -37,9 +39,13 @@ npm start
 
 运行浏览器验收时将 `COMPASS_BROWSER` 设为本机 Chrome 或 Edge 可执行文件的路径，构建后执行 `npm run test:browser`。该测试会把网页生成的两种 GeoJSON 都送入固件自带的配置页，用模拟设备接口接收，覆盖手机布局和计数服务中断。
 
-GitHub 仓库 **Settings → Pages → Source** 选择 **GitHub Actions**，再在 **Actions → Publish fence studio to Pages → Run workflow** 选择默认分支运行。工作流只上传 `fence-studio/dist`，部署成功后的 URL 见该次任务的 `github-pages` 环境。后续发布再运行相同工作流。
+正式站由 [Alexx-Powered/alexxpowered-site](https://github.com/Alexx-Powered/alexxpowered-site) 的 GitHub Pages 发布。在干净的构建目录生成静态文件，把产物放入主站 `main` 分支的 `fence-studio/` 并提交，即可更新正式地址。
+
+如需让指南针仓库独立托管另一份站点，可在该仓库的 **Settings → Pages → Source** 选择 **GitHub Actions**，再在 **Actions → Publish fence studio to Pages → Run workflow** 选择默认分支运行。该工作流只部署至运行它的仓库。
 
 ## 浏览次数
+
+正式站的计数器使用独立 Worker `fence-studio-view-counter` 和 D1 数据库 `fence-studio-views`。重建主站版本时，在运行 `npm run build` 的环境设置 `FENCE_COUNTER_URL=https://fence-studio-view-counter.hxr-working.workers.dev/api/view`。允许来源为 `https://alexxpowered.top`，数据库只累计总次数。
 
 部署[独立计数 Worker 与 D1](counter/README.md) 后，将完整 HTTPS 地址（含 `/api/view`）设为 GitHub 仓库 **Actions variable** `FENCE_COUNTER_URL`，重新运行发布工作流。Worker 的允许来源填写实际 Pages 页面的 origin，如 `https://alexx-powered.github.io`，项目路径不属于 origin。也可以使用代理域名下的同源 Worker 路由。此地址是公开配置。请将数据库凭证留在 Cloudflare。
 
