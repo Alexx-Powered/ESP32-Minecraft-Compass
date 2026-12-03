@@ -114,6 +114,18 @@ test("returns distinct atomic totals for concurrent requests", async (t) => {
   assert.equal(env.DB.total(), 24);
 });
 
+test("accepts a zero-byte streamed POST with or without a length header", async (t) => {
+  const env = setup(t);
+  for (const headers of [{}, { "Content-Length": "0" }]) {
+    const request = makeRequest({ body: new Uint8Array(0), headers });
+    assert.notEqual(request.body, null);
+    assert.equal((await callWorker(request, env)).status, 200);
+  }
+  const nonempty = makeRequest({ body: "x", headers: { "Content-Length": "0" } });
+  assert.equal((await callWorker(nonempty, env)).status, 400);
+  assert.equal(env.DB.total(), 2);
+});
+
 test("increments UTC daily aggregates in the same atomic batch when enabled", async (t) => {
   const env = setup(t, { daily: true });
   const response = await callWorker(makeRequest(), env);

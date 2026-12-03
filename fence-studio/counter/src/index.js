@@ -92,6 +92,29 @@ async function incrementView(env) {
   return row?.total;
 }
 
+async function hasEmptyBody(request) {
+  const length = request.headers.get("Content-Length");
+  if (length !== null && length !== "0") return false;
+  if (request.body === null) return true;
+  // Cloudflare can supply a stream even for a zero-byte POST. Stop reading as
+  // soon as any data arrives instead of buffering an untrusted request body.
+  const reader = request.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return true;
+      if (value.byteLength > 0) {
+        void reader.cancel().catch(() => {});
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -122,8 +145,7 @@ export default {
       );
     }
 
-    const contentLength = request.headers.get("Content-Length");
-    if (request.body !== null || (contentLength !== null && contentLength !== "0")) {
+    if (!(await hasEmptyBody(request))) {
       return jsonResponse(400, { error: "Request body must be empty" }, requestOrigin);
     }
 
