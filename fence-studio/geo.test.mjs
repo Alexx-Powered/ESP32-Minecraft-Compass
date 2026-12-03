@@ -267,16 +267,28 @@ test('StudioMap falls back to the OSM policy URL, preserves geometry, and places
   assert.equal(states.at(-1).mode, 'idle');
   assert.deepEqual(states.at(-1).target, [116.3414, 39.9802]);
   assert.deepEqual(states.at(-1).points, source);
+  controller.locate(116.2,40.1,18);
+  controller.place();
+  assert.deepEqual(controller.centerPoint(),[116.2,40.1]);
+  assert.equal(leaflet.map.zoom,18);
+  controller.locate(116.7,40.4,18);
+  assert.equal(states.at(-1).mode,'placing-target');
+  controller.cancel();
+  assert.deepEqual(states.at(-1).target,[116.3414,39.9802]);
+  controller.place();
+  leaflet.map.fire('click',{latlng:{lng:116.71,lat:40.41}});
+  assert.deepEqual(states.at(-1).target,[116.71,40.41]);
+  assert.equal(states.at(-1).mode,'idle');
 
   controller.draw();
   controller.addPointAtCenter();
   assert.equal(controller.committedLayer.layers.length > 0, true);
   assert.equal(controller.cancel(), true);
   assert.deepEqual(states.at(-1).points, source);
-  assert.deepEqual(states.at(-1).target, [116.3414, 39.9802]);
+  assert.deepEqual(states.at(-1).target, [116.71, 40.41]);
 
   assert.equal(controller.fit('target'), true);
-  assert.deepEqual(controller.centerPoint(), [116.3414, 39.9802]);
+  assert.deepEqual(controller.centerPoint(), [116.71, 40.41]);
   assert.equal(controller.locate(116.5, 40, 14), true);
   assert.deepEqual(controller.centerPoint(), [116.5, 40]);
 

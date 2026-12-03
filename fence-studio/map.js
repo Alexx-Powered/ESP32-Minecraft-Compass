@@ -17,7 +17,7 @@ function readMapPoint(point) {
 
 /** Leaflet 1.9 controller for one editable WGS84 polygon and one target point. */
 export class StudioMap {
-  constructor(el, onChange = () => {}, onMessage = () => {}, { basemapOptions = {} } = {}) {
+  constructor(el, onChange = () => {}, onMessage = () => {}, { basemapOptions = {}, onTargetSelect } = {}) {
     const L = globalThis.window?.L;
     if (!L) throw new Error('Leaflet 1.9 must be loaded as window.L before creating StudioMap.');
     if (typeof el === 'string') el = globalThis.document?.querySelector(el);
@@ -27,6 +27,7 @@ export class StudioMap {
     this.el = el;
     this.onChange = typeof onChange === 'function' ? onChange : () => {};
     this.onMessage = typeof onMessage === 'function' ? onMessage : () => {};
+    this.onTargetSelect = onTargetSelect;
     this.mode = 'idle';
     this.points = [];
     this.target = null;
@@ -67,6 +68,7 @@ export class StudioMap {
     this.mode = 'drawing';
     this._setDoubleClickZoom(false);
     this._renderDraft();
+    this._renderTarget();
     this._emit();
     this._message('绘制中：依次点击边界顶点，按 Enter 或点击“完成”闭合。');
     return true;
@@ -91,9 +93,9 @@ export class StudioMap {
     this._leaveCurrentMode();
     this.transaction = this._capture();
     this.mode = 'placing-target';
+    // Keep the current view when the user starts picking a new location.
     this._renderTarget();
     this._emit();
-    this._message('点击地图放置 Target；按 Esc 可取消并保留原目标点。');
     return true;
   }
 
@@ -163,7 +165,7 @@ export class StudioMap {
     return true;
   }
 
-  fit(kind = 'all', { top = 0, right = 0, bottom = 0 } = {}) {
+  fit(kind = 'all', { top = 0, right = 0, bottom = 0, keepZoom = false } = {}) {
     const selected = String(kind).toLowerCase();
     const includeFence = ['all', 'fence', 'polygon', 'points'].includes(selected);
     const includeTarget = ['all', 'target', 'point'].includes(selected);
@@ -183,7 +185,14 @@ export class StudioMap {
       this._message('没有可缩放到的围栏或目标点。');
       return false;
     }
-    if (fitPoints.length === 1 && !top && !right && !bottom) this.map.setView(fitPoints[0], 16);
+    if (selected === 'target' && keepZoom) {
+      // Keep the tapped location still unless the new properties sheet covers it.
+      const pixel = this.map.latLngToContainerPoint(fitPoints[0]);
+      const size = this.map.getSize();
+      const x = Math.max(20, Math.min(pixel.x, size.x - right - 20));
+      const y = Math.max(top + 44, Math.min(pixel.y, size.y - bottom - 18));
+      if (pixel.x !== x || pixel.y !== y) this.map.panBy([pixel.x - x, pixel.y - y], { animate: false });
+    } else if (fitPoints.length === 1 && !top && !right && !bottom) this.map.setView(fitPoints[0], 16);
     else this.map.fitBounds(this.L.latLngBounds(fitPoints), {
       paddingTopLeft: [28, 28 + top], paddingBottomRight: [28 + right, 28 + bottom],
       maxZoom: fitPoints.length === 1 ? 16 : 17, animate: false,
@@ -212,8 +221,7 @@ export class StudioMap {
   }
 
   addPointAtCenter() {
-    const center = this.map.getCenter();
-    const point = [center.lng, center.lat];
+    const point = this.centerPoint();
     if (this.mode === 'placing-target') return this._placeTarget(point);
     if (this.mode === 'editing') {
       this._message('编辑模式请调用 moveVertex(index, point) 或拖动中点插入。');
@@ -366,7 +374,12 @@ export class StudioMap {
       }
       this._appendDrawPoint(point);
     } else if (this.mode === 'placing-target') {
-      this._placeTarget(point);
+      // A tap can interrupt a fling. Freeze that view before converting the
+      // actual screen pixel to WGS84 so the pin stays under the finger.
+      this.map.stop?.();
+      const location = event.containerPoint ? this.map.containerPointToLatLng(event.containerPoint) : event.latlng;
+      const tap = location.wrap ? location.wrap() : location;
+      this._placeTarget([tap.lng, tap.lat]);
     }
   }
 
@@ -395,7 +408,7 @@ export class StudioMap {
         event.preventDefault();
         this.undo();
       }
-    } else if (event.key === 'Enter' && (this.mode === 'drawing' || this.mode === 'editing')) {
+    } else if (event.key === 'Enter' && (this.mode === 'drawing' || this.mode === 'editing') && event.target === this.el) {
       event.preventDefault();
       this.finish();
     }
@@ -423,12 +436,13 @@ export class StudioMap {
 
   _placeTarget(point) {
     try {
+      const replacing = this.target !== null;
       this.target = readMapPoint(point);
       this.mode = 'idle';
       this.transaction = null;
       this._renderTarget();
       this._emit();
-      this._message('Target 已放置。可拖动地图标记微调位置。');
+      this._message(replacing ? '目标点位置已更新。' : '目标点已放置。');
       return true;
     } catch (error) {
       this._message(error.message);
@@ -567,23 +581,14 @@ export class StudioMap {
     this.targetLayer.clearLayers();
     if (!this.target) return;
     const marker = this.L.marker(toLatLng(this.target), {
-      draggable: this.mode === 'idle',
-      keyboard: true,
-      title: 'Target：拖动可调整位置',
-      alt: 'Target point',
+      keyboard: this.mode === 'idle',
+      interactive: this.mode === 'idle',
+      opacity: this.mode === 'placing-target' ? 0.5 : 1,
+      title: '更改目标点位置',
+      alt: '更改目标点位置',
     }).addTo(this.targetLayer);
-    marker.on('dragend', event => {
-      if (this.mode !== 'idle' || !this.target) return;
-      const location = event.target.getLatLng();
-      try {
-        this.target = readMapPoint([location.lng, location.lat]);
-        this._renderTarget();
-        this._emit();
-        this._message('Target 位置已更新。');
-      } catch (error) {
-        this._message(error.message);
-        this._renderTarget();
-      }
+    marker.on('click', () => {
+      if (this.mode === 'idle') this.onTargetSelect?.();
     });
   }
 

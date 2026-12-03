@@ -84,6 +84,9 @@ kbd {border:1px solid var(--line);background:#fafbf7;min-width:20px;text-align:c
 .leaflet-tooltip.sample-label {background:#fdfaf0;color:#354c40;border:1px solid #5c78604d;border-radius:6px;padding:4px 9px;box-shadow:0 1px 4px #273a2318;font:600 12px/1.4 system-ui,sans-serif;letter-spacing:.02em}
 .leaflet-tooltip.sample-label:before {display:none}
 .crosshair {pointer-events:none;position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:16px;height:16px;background:linear-gradient(var(--ink),var(--ink)) center/2px 100% no-repeat,linear-gradient(var(--ink),var(--ink)) center/100% 2px no-repeat;filter:drop-shadow(0 0 2px white)}
+.picking-target #active {display:flex;align-items:center;gap:.75rem;min-width:0}
+.picking-target .mode-head {margin:0;border:0;padding:0 .25rem 0 .6rem}
+.picking-target #cancel {border:1px solid #ffffff40}
 .work-bottom {position:absolute;z-index:2;bottom:max(2.35rem,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:grid;justify-items:center;gap:.55rem;max-width:calc(100% - 1.5rem);pointer-events:none}
 .work-bottom>* {pointer-events:auto}
 .dock,.active-dock {background:var(--ink);color:#f7f8f1;padding:6px;border-radius:17px;box-shadow:0 8px 22px #101f2540,0 1px 2px #1114}

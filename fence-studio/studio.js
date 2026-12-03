@@ -23,10 +23,12 @@ function exportFeature(subject) {
 }
 function render() {
   const fence = kind === 'fence', busy = state.mode !== 'idle';
+  const pickingTarget = state.mode === 'placing-target';
   const has = fence ? state.points.length > 0 : !!state.target;
   const visibleSheet = sheetOpen && !busy && has;
   $('inspector').hidden = !visibleSheet;
   $('workspace').classList.toggle('sheet-open', visibleSheet);
+  $('workspace').classList.toggle('picking-target', pickingTarget);
   $('dock').hidden = busy;
   $('fence-tab').querySelector('span').textContent = state.points.length ? '我的围栏' : '绘制围栏';
   $('target-tab').querySelector('span').textContent = state.target ? '我的目标点' : '放置目标点';
@@ -38,11 +40,11 @@ function render() {
   $('format-row').hidden = !fence;
   $('rest').hidden = busy;
   $('active').hidden = !busy;
-  $('finish').hidden = state.mode === 'placing-target';
+  $('finish').hidden = pickingTarget;
   $('undo').hidden = !['drawing','editing'].includes(state.mode);
   $('undo').disabled = !state.points.length;
-  $('use-center').hidden = state.mode === 'editing';
-  document.querySelector('.crosshair').hidden = !busy;
+  $('use-center').hidden = state.mode === 'editing' || pickingTarget;
+  document.querySelector('.crosshair').hidden = !busy || pickingTarget;
   $('vertex-tools').hidden = state.mode !== 'editing';
   if (state.mode === 'editing') {
     const selector = $('vertex');
@@ -53,14 +55,19 @@ function render() {
     selector.selectedIndex = index;
     $('delete-vertex').disabled = state.points.length <= 3;
   }
-  $('edit').hidden = !fence || !has;
+  $('edit').hidden = !has;
+  $('edit').querySelector('span').textContent = fence ? '编辑顶点' : '更改位置';
   $('fit').hidden = $('clear').hidden = !has;
   $('fit').textContent = fence ? '定位至围栏' : '定位至目标';
   $('clear').textContent = fence ? '清除围栏' : '清除目标';
-  $('start').textContent = fence ? (has ? '重新绘制' : '绘制多边形') : (has ? '重新放置' : '放置目标点');
+  $('start').hidden = !fence;
+  $('start').textContent = '重新绘制';
   $('mode-label').textContent = state.mode === 'editing' ? '调整边界' :
-    state.mode === 'placing-target' ? '点地图放置目标' : '点地图添加顶点';
-  $('hint').textContent = state.mode === 'placing-target' ? 'Target' : state.points.length+' 个顶点';
+    pickingTarget ? (state.target ? '点地图选择新位置' : '点地图放置目标点') : '点地图添加顶点';
+  $('hint').hidden = pickingTarget;
+  $('hint').textContent = state.points.length+' 个顶点';
+  if (pickingTarget) $('map').setAttribute('aria-describedby','mode-label');
+  else $('map').removeAttribute('aria-describedby');
   $('geometry-summary').textContent = fence ? '已选 '+state.points.length+' 个顶点' :
     state.target ? state.target.map(v=>v.toFixed(7)).join(', ') : '尚无目标点';
   $('export-hint').textContent = !fence || $('format').value === 'device' ?
@@ -105,10 +112,12 @@ const basemapOptions = createStylePicker(config.defaultStyle, id => studio?.base
 try {
   studio = new StudioMap($('map'), next => {
     const finished = state.mode !== 'idle' && next.mode === 'idle';
+    const finishedTarget = finished && state.mode === 'placing-target';
     if (finished) sheetOpen = true;
     state = next; render();
-    if (finished && !$('inspector').hidden) fitObject();
-  }, say, {basemapOptions});
+    if (finished && !$('inspector').hidden) fitObject(finishedTarget);
+    if (finishedTarget) $(next.target ? 'edit' : 'target-tab').focus({preventScroll:true});
+  }, say, {basemapOptions, onTargetSelect() { switchTo('target'); action('place'); }});
 } catch { say('地图初始化失败，请刷新页面重试。', true); }
 render();
 if (location.hash === '#styles') $('style-panel').showPopover?.();
@@ -157,9 +166,10 @@ $('sample-toggle').onclick = () => {
 loadSample().catch(()=>{});
 $('feature-name').oninput = e => { names[kind] = e.target.value; render(); };
 $('format').onchange = () => { say(''); render(); };
-$('start').onclick = () => action(kind === 'fence' ? 'draw' : 'place');
-for (const method of ['edit','cancel','finish','undo']) $(method).onclick = () => action(method);
-function fitObject() {
+$('start').onclick = () => action('draw');
+$('edit').onclick = () => action(kind === 'target' ? 'place' : 'edit');
+for (const method of ['cancel','finish','undo']) $(method).onclick = () => action(method);
+function fitObject(keepZoom = false) {
   dismissSearch();
   const mapBox = $('map').getBoundingClientRect();
   const sheet = $('inspector').getBoundingClientRect();
@@ -168,12 +178,13 @@ function fitObject() {
   // A phone sheet covers the bottom of the map, a desktop sheet covers its right.
   const atBottom = sheet.width > mapBox.width * 0.7;
   studio.fit(kind, {
+    keepZoom,
     top: Math.max(0, search.bottom - mapBox.top, toggle.bottom - mapBox.top),
     right: atBottom ? 0 : mapBox.right - sheet.left,
     bottom: atBottom ? mapBox.bottom - sheet.top : 0,
   });
 }
-$('fit').onclick = fitObject;
+$('fit').onclick = () => fitObject();
 $('use-center').onclick = () => action('addPointAtCenter');
 $('delete-vertex').onclick = () => action('deleteVertex', $('vertex').selectedIndex);
 $('replace-vertex').onclick = () => action('moveVertex', $('vertex').selectedIndex, studio.centerPoint());
@@ -201,7 +212,7 @@ document.addEventListener('keydown', e => {
   }
   if (state.mode === 'idle' || e.target.closest('input,textarea,select,dialog') || e.defaultPrevented) return;
   if (e.key === 'Escape') { e.preventDefault(); action('cancel'); }
-  if (e.key === 'Enter' && state.mode !== 'placing-target' && !e.target.closest('button,a,[role=button]')) { e.preventDefault(); action('finish'); }
+  if (e.key === 'Enter' && state.mode !== 'placing-target' && !e.target.closest('button,a,[role=button],summary')) { e.preventDefault(); action('finish'); }
   if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && state.mode === 'drawing') { e.preventDefault(); action('undo'); }
 });
 function dismissSearch() {

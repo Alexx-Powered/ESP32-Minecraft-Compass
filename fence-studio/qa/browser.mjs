@@ -91,8 +91,42 @@ try {
   assert.equal((await readFeature()).properties.coordinateSystem,'WGS84');
   await page.locator('#format').selectOption('device');
   await page.locator('#target-tab').click();
-  await page.locator('#use-center').click();
+  const marker = page.locator('.leaflet-marker-icon[alt="更改目标点位置"]');
+  const pan = async () => {
+    const box = await map.boundingBox();
+    const x = box.x + box.width * 0.35, y = box.y + box.height * 0.4;
+    await page.mouse.move(x,y); await page.mouse.down();
+    await page.mouse.move(x+65,y-35,{steps:8}); await page.mouse.up();
+    // Wait for any inertia before tapping the new location.
+    await page.waitForFunction(() => !document.querySelector('.leaflet-pan-anim'));
+  };
+  assert.equal(await page.locator('.crosshair').isVisible(),false);
+  assert.equal(await page.locator('#use-center').isVisible(),false);
+  await pan();
+  assert.equal(await page.locator('#inspector').isVisible(),false);
+  const tapTarget = async (x,y) => {
+    const mapBox = await map.boundingBox();
+    await map.click({position:{x,y}});
+    await page.locator('#inspector').waitFor();
+    const pin = await marker.boundingBox();
+    assert.ok(Math.abs(pin.x+12-mapBox.x-x)<2 && Math.abs(pin.y+41-mapBox.y-y)<2,
+      'The foot of the saved pin should sit on the tapped map pixel. ' + JSON.stringify({pin,mapBox,x,y}));
+  };
+  await tapTarget(270,130);
+  await page.locator('#feature-name').fill('校园南门');
+  const originalTarget = await readFeature();
+  await page.getByRole('button',{name:'更改位置',exact:true}).click();
+  await pan();
+  assert.equal(await page.locator('#finish').isVisible(),false);
+  await page.locator('#cancel').click();
+  assert.deepEqual(await readFeature(),originalTarget);
+  await marker.click();
+  assert.equal(await page.locator('#mode-label').innerText(),'点地图选择新位置');
+  await pan();
+  await tapTarget(415,205);
   const target=await readFeature(); assert.equal(target.geometry.type,'Point');
+  assert.notDeepEqual(target.geometry.coordinates,originalTarget.geometry.coordinates);
+  assert.equal(target.properties.name,'校园南门');
   await page.locator('#fence-tab').click(); assert.deepEqual(await readFeature(),fence);
   assert.equal(views,1);
   for(const [width,height] of [[375,812],[812,375]]) {
