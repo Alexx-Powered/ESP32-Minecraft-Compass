@@ -51,9 +51,21 @@ try {
   await page.locator('#places button').click();
   assert.equal(await page.locator('#sample-toggle').getAttribute('aria-pressed'),'false');
   const map=page.locator('#map');
+  const expectTool = async tool => {
+    for (const id of ['fence','target']) {
+      const button=page.locator('#'+id+'-tab');
+      assert.ok(await button.isVisible());
+      assert.equal(await button.getAttribute('aria-pressed'),String(id===tool));
+    }
+  };
+  await expectTool(null);
   assert.equal(await page.locator('#inspector').isVisible(),false);
   await page.locator('#fence-tab').click();
+  await expectTool('fence');
   for(const [x,y] of [[280,240],[430,240],[395,370],[310,375]]) await map.click({position:{x,y}});
+  await page.locator('#target-tab').click(); await expectTool('target');
+  await page.locator('#fence-tab').click(); await expectTool('fence');
+  assert.equal(await page.locator('#hint').innerText(),'4 个顶点');
   await page.locator('#style-trigger').click();
   assert.equal(await page.locator('#style-list input:checked').inputValue(), 'bright');
   await page.locator('.style-card').filter({hasText:'峡湾蓝'}).click();
@@ -113,6 +125,7 @@ try {
       'The foot of the saved pin should sit on the tapped map pixel. ' + JSON.stringify({pin,mapBox,x,y}));
   };
   await tapTarget(270,130);
+  await expectTool('target');
   await page.locator('#feature-name').fill('校园南门');
   const originalTarget = await readFeature();
   assert.equal(await page.getByRole('button',{name:'更改位置',exact:true}).count(),0);
@@ -121,15 +134,23 @@ try {
   await tapTarget(415,205);
   assert.notDeepEqual((await readFeature()).geometry.coordinates,originalTarget.geometry.coordinates);
   await page.locator('#close-sheet').click();
+  await expectTool('target');
   await tapTarget(470,230,false);
   await marker.click();
   const target=await readFeature(); assert.equal(target.geometry.type,'Point');
   assert.notDeepEqual(target.geometry.coordinates,originalTarget.geometry.coordinates);
   assert.equal(target.properties.name,'校园南门');
   await page.locator('#fence-tab').click(); assert.deepEqual(await readFeature(),fence);
+  await expectTool('fence');
+  await map.click({position:{x:280,y:220}});
+  assert.equal(await marker.evaluate(el=>el.classList.contains('leaflet-interactive')),false);
+  await page.locator('#target-tab').click(); await expectTool('target');
+  assert.deepEqual(await readFeature(),target);
+  await page.locator('#fence-tab').click();
   assert.equal(views,1);
   for(const [width,height] of [[375,812],[812,375]]) {
     await page.setViewportSize({width,height});
+    await expectTool('fence');
     await page.locator('#fit').click();
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
     const polygon = await page.locator('#map .leaflet-overlay-pane path').first().boundingBox();

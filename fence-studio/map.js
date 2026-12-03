@@ -28,11 +28,12 @@ export class StudioMap {
     this.onChange = typeof onChange === 'function' ? onChange : () => {};
     this.onMessage = typeof onMessage === 'function' ? onMessage : () => {};
     this.onTargetSelect = onTargetSelect;
-    this.mode = 'idle';
+    this.tool = null;
+    this.fenceMode = 'idle';
     this.points = [];
     this.target = null;
     this.draftPoints = [];
-    this.transaction = null;
+    this.originalPoints = null;
     this.undoStack = [];
     this._doubleClickWasEnabled = false;
 
@@ -60,12 +61,28 @@ export class StudioMap {
     this._emit();
   }
 
+  // Switching tools pauses the fence transaction; only finish/cancel resolves it.
+  get mode() {
+    return this.tool === 'fence' ? this.fenceMode : 'idle';
+  }
+
+  selectTool(tool) {
+    if (tool !== 'fence' && tool !== 'target') return false;
+    this.tool = tool;
+    if (tool === 'fence' && this.fenceMode === 'idle' && !this.points.length) return this.draw();
+    this._setDoubleClickZoom(this.mode !== 'drawing');
+    this._renderAll();
+    this._emit();
+    return true;
+  }
+
   draw() {
-    this._leaveCurrentMode();
-    this.transaction = this._capture();
+    this._discardFenceEdit();
+    this.tool = 'fence';
+    this.originalPoints = clonePoints(this.points);
     this.draftPoints = [];
     this.undoStack = [];
-    this.mode = 'drawing';
+    this.fenceMode = 'drawing';
     this._setDoubleClickZoom(false);
     this._renderDraft();
     this._renderTarget();
@@ -75,14 +92,15 @@ export class StudioMap {
   }
 
   edit() {
-    this._leaveCurrentMode();
+    this._discardFenceEdit();
     if (this.points.length < 3) {
       this._message('当前没有可编辑的围栏，请先绘制围栏。');
       return false;
     }
-    this.transaction = this._capture();
+    this.tool = 'fence';
+    this.originalPoints = clonePoints(this.points);
     this.undoStack = [];
-    this.mode = 'editing';
+    this.fenceMode = 'editing';
     this._renderAll();
     this._emit();
     this._message('编辑中：拖动实心顶点调整边界，拖动边中间的“+”可插入顶点。');
@@ -90,13 +108,7 @@ export class StudioMap {
   }
 
   place() {
-    this._leaveCurrentMode();
-    this.transaction = this._capture();
-    this.mode = 'placing-target';
-    // Keep the current view when the user starts picking a new location.
-    this._renderTarget();
-    this._emit();
-    return true;
+    return this.selectTool('target');
   }
 
   finish() {
@@ -112,8 +124,8 @@ export class StudioMap {
 
     this.points = feature.geometry.coordinates[0].slice(0, -1).map(point => [...point]);
     this.draftPoints = [];
-    this.mode = 'idle';
-    this.transaction = null;
+    this.fenceMode = 'idle';
+    this.originalPoints = null;
     this.undoStack = [];
     this._setDoubleClickZoom(true);
     this._renderAll();
@@ -142,10 +154,10 @@ export class StudioMap {
 
   cancel() {
     if (this.mode === 'idle') return false;
-    this._leaveCurrentMode();
+    this._discardFenceEdit();
     this._renderAll();
     this._emit();
-    this._message('已取消，原有围栏和目标点已恢复。');
+    this._message('已取消本次围栏编辑。');
     return true;
   }
 
@@ -157,8 +169,10 @@ export class StudioMap {
       this._message('clear(kind) 支持 fence、target 或 all。');
       return false;
     }
-    this._leaveCurrentMode();
-    if (clearsFence) this.points = [];
+    if (clearsFence) {
+      this._discardFenceEdit();
+      this.points = [];
+    }
     if (clearsTarget) this.target = null;
     this._renderAll();
     this._emit();
@@ -222,7 +236,7 @@ export class StudioMap {
 
   addPointAtCenter() {
     const point = this.centerPoint();
-    if (this.mode === 'placing-target') return this._placeTarget(point);
+    if (this.tool === 'target') return this._placeTarget(point);
     if (this.mode === 'editing') {
       this._message('编辑模式请调用 moveVertex(index, point) 或拖动中点插入。');
       return false;
@@ -234,9 +248,9 @@ export class StudioMap {
   /** Load or replace source geometry while keeping an unspecified geometry intact. */
   setGeometry(value) {
     try {
-      const base = this.mode !== 'idle' && this.transaction ? this.transaction : this._capture();
-      let nextPoints = base.points;
-      let nextTarget = base.target;
+      let nextPoints = this.originalPoints ?? this.points;
+      let nextTarget = this.target;
+      let replacesFence = false;
       if (value?.type === 'Feature') {
         if (Object.hasOwn(value, 'crs')) throw new Error('GeoJSON 必须使用 WGS84，不能包含旧 crs 字段。');
         if (value.properties?.coordinateSystem !== undefined && value.properties.coordinateSystem !== 'WGS84') {
@@ -252,13 +266,17 @@ export class StudioMap {
             throw new Error('GeoJSON Polygon 必须使用闭合的外环。');
           }
           nextPoints = ring.slice(0, -1);
+          replacesFence = true;
         } else if (value.geometry?.type === 'Point') {
           nextTarget = value.geometry.coordinates;
         } else {
           throw new Error('只支持 Polygon 围栏或 Point 目标 Feature。');
         }
       } else if (value && typeof value === 'object') {
-        if (Object.hasOwn(value, 'points')) nextPoints = value.points;
+        if (Object.hasOwn(value, 'points')) {
+          nextPoints = value.points;
+          replacesFence = true;
+        }
         if (Object.hasOwn(value, 'target')) nextTarget = value.target;
       } else {
         throw new Error('几何数据须为 { points, target } 或 GeoJSON Feature。');
@@ -271,8 +289,10 @@ export class StudioMap {
       }
       const normalizedTarget = nextTarget == null ? null : readMapPoint(nextTarget);
 
-      this._leaveCurrentMode();
-      this.points = clonePoints(normalizedPoints);
+      if (replacesFence) {
+        this._discardFenceEdit();
+        this.points = normalizedPoints;
+      }
       this.target = clonePoint(normalizedTarget);
       this._renderAll();
       this._emit();
@@ -336,18 +356,11 @@ export class StudioMap {
     this.map.remove();
   }
 
-  _capture() {
-    return { points: clonePoints(this.points), target: clonePoint(this.target) };
-  }
-
-  _leaveCurrentMode() {
-    if (this.mode !== 'idle' && this.transaction) {
-      this.points = clonePoints(this.transaction.points);
-      this.target = clonePoint(this.transaction.target);
-    }
-    this.mode = 'idle';
+  _discardFenceEdit() {
+    if (this.originalPoints) this.points = this.originalPoints;
+    this.fenceMode = 'idle';
     this.draftPoints = [];
-    this.transaction = null;
+    this.originalPoints = null;
     this.undoStack = [];
     this._setDoubleClickZoom(true);
   }
@@ -367,13 +380,14 @@ export class StudioMap {
   _handleMapClick(event) {
     if (!event?.latlng || !Number.isFinite(event.latlng.lng) || !Number.isFinite(event.latlng.lat)) return;
     const point = [event.latlng.lng, event.latlng.lat];
+    if (this.tool === 'fence' && this.fenceMode === 'idle' && !this.points.length) this.draw();
     if (this.mode === 'drawing') {
       if (this.draftPoints.length >= 3 && this._nearFirstVertex(event)) {
         this.finish();
         return;
       }
       this._appendDrawPoint(point);
-    } else if (this.mode === 'placing-target' || (this.mode === 'idle' && this.target)) {
+    } else if (this.tool === 'target') {
       // A tap can interrupt a fling. Freeze that view before converting the
       // actual screen pixel to WGS84 so the pin stays under the finger.
       this.map.stop?.();
@@ -438,8 +452,6 @@ export class StudioMap {
     try {
       const replacing = this.target !== null;
       this.target = readMapPoint(point);
-      this.mode = 'idle';
-      this.transaction = null;
       this._renderTarget();
       this._emit();
       this._message(replacing ? '目标点已移动。' : '目标点已放置，再点地图可移动。');
@@ -473,7 +485,7 @@ export class StudioMap {
   }
 
   _renderAll() {
-    if (this.mode === 'drawing') {
+    if (this.fenceMode === 'drawing') {
       this._renderDraft();
       this.editLayer.clearLayers();
       this._renderTarget();
@@ -581,20 +593,21 @@ export class StudioMap {
     this.targetLayer.clearLayers();
     if (!this.target) return;
     const marker = this.L.marker(toLatLng(this.target), {
-      keyboard: this.mode === 'idle',
-      interactive: this.mode === 'idle',
-      opacity: this.mode === 'placing-target' ? 0.5 : 1,
+      keyboard: this.tool === 'target',
+      interactive: this.tool === 'target',
       title: '查看目标点',
       alt: '查看目标点',
     }).addTo(this.targetLayer);
     marker.on('click', () => {
-      if (this.mode === 'idle') this.onTargetSelect?.();
+      if (this.tool === 'target') this.onTargetSelect?.();
     });
   }
 
   _emit() {
-    const visiblePoints = this.mode === 'drawing' ? this.draftPoints : this.points;
+    const visiblePoints = this.mode === 'drawing' ? this.draftPoints :
+      this.tool === 'target' && this.originalPoints ? this.originalPoints : this.points;
     this.onChange({
+      tool: this.tool,
       mode: this.mode,
       points: clonePoints(visiblePoints),
       target: clonePoint(this.target),

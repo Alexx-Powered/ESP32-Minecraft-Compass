@@ -7,7 +7,7 @@ import { createStylePicker } from './style-picker.js';
 
 const $ = id => document.getElementById(id);
 const names = { fence: '', target: '' };
-let kind = 'fence', state = { mode: 'idle', points: [], target: null }, studio;
+let state = { tool: null, mode: 'idle', points: [], target: null }, studio;
 let exportText = '', pendingSearch = null, sheetOpen = false;
 let sampleLayer, sampleVisible = false, userStarted = false;
 
@@ -22,29 +22,27 @@ function exportFeature(subject) {
   return $('format').value === 'legacy' ? legacyFence(feature) : feature;
 }
 function render() {
-  const fence = kind === 'fence', busy = state.mode !== 'idle';
-  const pickingTarget = state.mode === 'placing-target';
+  const fence = state.tool === 'fence', busy = state.mode !== 'idle';
+  const pickingTarget = state.tool === 'target' && !state.target;
   const has = fence ? state.points.length > 0 : !!state.target;
   const visibleSheet = sheetOpen && !busy && has;
   $('inspector').hidden = !visibleSheet;
   $('workspace').classList.toggle('sheet-open', visibleSheet);
   $('workspace').classList.toggle('picking-target', pickingTarget);
-  $('dock').hidden = busy;
-  $('fence-tab').querySelector('span').textContent = state.points.length ? '我的围栏' : '绘制围栏';
-  $('target-tab').querySelector('span').textContent = state.target ? '我的目标点' : '放置目标点';
-  $('fence-tab').disabled = busy && !fence;
-  $('target-tab').disabled = busy && fence;
+  $('fence-tab').setAttribute('aria-pressed',String(fence));
+  $('target-tab').setAttribute('aria-pressed',String(state.tool === 'target'));
   $('tool-title').textContent = fence ? '围栏属性' : '目标点属性';
   $('name-label').textContent = fence ? '围栏名称' : '目标名称';
   $('feature-name').placeholder = fence ? '例如：学院路校区' : '例如：校园南门';
   $('format-row').hidden = !fence;
   $('rest').hidden = busy;
-  $('active').hidden = !busy;
+  $('active').hidden = !busy && !pickingTarget;
+  $('cancel').hidden = !busy;
   $('finish').hidden = pickingTarget;
   $('undo').hidden = !['drawing','editing'].includes(state.mode);
   $('undo').disabled = !state.points.length;
-  $('use-center').hidden = state.mode === 'editing' || pickingTarget;
-  document.querySelector('.crosshair').hidden = !busy || pickingTarget;
+  $('use-center').hidden = state.mode !== 'drawing';
+  document.querySelector('.crosshair').hidden = !busy;
   $('vertex-tools').hidden = state.mode !== 'editing';
   if (state.mode === 'editing') {
     const selector = $('vertex');
@@ -76,7 +74,7 @@ function render() {
   $('size').textContent = '';
   if (has && !busy) {
     try {
-      const feature = exportFeature(kind);
+      const feature = exportFeature(state.tool);
       exportText = JSON.stringify(feature);
       const area = feature.properties.areaSquareMeters;
       if (fence && Number.isFinite(area)) $('geometry-summary').textContent += ' · '+Math.round(area).toLocaleString()+' m²';
@@ -85,16 +83,10 @@ function render() {
   }
   $('copy').disabled = $('preview').disabled = !exportText;
 }
-function switchTo(next) {
-  if (state.mode !== 'idle') return;
-  kind = next;
-  $('feature-name').value = names[kind];
-  say(''); render();
-}
 function action(method, ...args) {
   if (!studio) return;
   say('');
-  if (['draw','place','edit'].includes(method)) {
+  if (['draw','selectTool','edit'].includes(method)) {
     userStarted = true;
     dismissSearch();
     showSample(false);
@@ -102,7 +94,7 @@ function action(method, ...args) {
   }
   try {
     studio[method](...args);
-    if (['draw','place','edit'].includes(method) && state.mode !== 'idle') {
+    if (['draw','selectTool','edit'].includes(method) && (state.mode !== 'idle' || !state.target && state.tool === 'target')) {
       $('map').focus({preventScroll:true});
     }
   } catch (e) { say(e.message, true); }
@@ -110,25 +102,24 @@ function action(method, ...args) {
 const basemapOptions = createStylePicker(config.defaultStyle, id => studio?.basemap.setStyle(id));
 try {
   studio = new StudioMap($('map'), next => {
-    const finished = state.mode !== 'idle' && next.mode === 'idle';
-    const finishedTarget = finished && state.mode === 'placing-target';
-    if (finished) sheetOpen = true;
+    const finishedFence = state.tool === next.tool && state.mode !== 'idle' && next.mode === 'idle';
+    const firstTarget = next.tool === 'target' && !state.target && !!next.target;
+    if (state.tool !== next.tool) $('feature-name').value = names[next.tool] ?? '';
+    if (finishedFence || firstTarget) sheetOpen = true;
     state = next; render();
-    if (finished && !$('inspector').hidden) fitObject(finishedTarget);
-    if (finishedTarget) $(next.target ? 'map' : 'target-tab').focus({preventScroll:true});
+    if ((finishedFence || firstTarget) && !$('inspector').hidden) fitObject(firstTarget);
+    if (firstTarget) $('map').focus({preventScroll:true});
   }, say, {basemapOptions, onTargetSelect() { openTool('target'); }});
 } catch { say('地图初始化失败，请刷新页面重试。', true); }
 render();
 if (location.hash === '#styles') $('style-panel').showPopover?.();
 function openTool(subject) {
-  switchTo(subject);
-  if (subject === 'fence' ? state.points.length : state.target) {
-    sheetOpen = true; render(); fitObject(subject === 'target');
-  } else action(subject === 'fence' ? 'draw' : 'place');
+  sheetOpen = true;
+  action('selectTool',subject);
 }
 $('fence-tab').onclick = () => openTool('fence');
 $('target-tab').onclick = () => openTool('target');
-$('close-sheet').onclick = () => { sheetOpen = false; say(''); render(); $(kind+'-tab').focus(); };
+$('close-sheet').onclick = () => { sheetOpen = false; say(''); render(); $(state.tool+'-tab').focus(); };
 $('help').onclick = () => $('help-dialog').showModal();
 function showSample(show) {
   if (!sampleLayer || !studio) return;
@@ -163,7 +154,7 @@ $('sample-toggle').onclick = () => {
   if (sampleVisible) frameSample();
 };
 loadSample().catch(()=>{});
-$('feature-name').oninput = e => { names[kind] = e.target.value; render(); };
+$('feature-name').oninput = e => { names[state.tool] = e.target.value; render(); };
 $('format').onchange = () => { say(''); render(); };
 $('start').onclick = () => action('draw');
 $('edit').onclick = () => action('edit');
@@ -176,7 +167,7 @@ function fitObject(keepZoom = false) {
   const toggle = $('sample-toggle').getBoundingClientRect();
   // A phone sheet covers the bottom of the map, a desktop sheet covers its right.
   const atBottom = sheet.width > mapBox.width * 0.7;
-  studio.fit(kind, {
+  studio.fit(state.tool, {
     keepZoom,
     top: Math.max(0, search.bottom - mapBox.top, toggle.bottom - mapBox.top),
     right: atBottom ? 0 : mapBox.right - sheet.left,
@@ -188,11 +179,11 @@ $('use-center').onclick = () => action('addPointAtCenter');
 $('delete-vertex').onclick = () => action('deleteVertex', $('vertex').selectedIndex);
 $('replace-vertex').onclick = () => action('moveVertex', $('vertex').selectedIndex, studio.centerPoint());
 $('clear').onclick = () => {
-  $('clear-title').textContent = '清除当前'+(kind === 'fence' ? '围栏' : '目标点')+'？';
+  $('clear-title').textContent = '清除当前'+(state.tool === 'fence' ? '围栏' : '目标点')+'？';
   $('clear-dialog').returnValue = '';
   $('clear-dialog').showModal();
 };
-$('clear-dialog').onclose = () => { if ($('clear-dialog').returnValue === 'clear') action('clear',kind); };
+$('clear-dialog').onclose = () => { if ($('clear-dialog').returnValue === 'clear') action('clear',state.tool); };
 function preview() {
   $('json-text').value = exportText;
   $('json-dialog').showModal();
@@ -211,7 +202,7 @@ document.addEventListener('keydown', e => {
   }
   if (state.mode === 'idle' || e.target.closest('input,textarea,select,dialog') || e.defaultPrevented) return;
   if (e.key === 'Escape') { e.preventDefault(); action('cancel'); }
-  if (e.key === 'Enter' && state.mode !== 'placing-target' && !e.target.closest('button,a,[role=button],summary')) { e.preventDefault(); action('finish'); }
+  if (e.key === 'Enter' && !e.target.closest('button,a,[role=button],summary')) { e.preventDefault(); action('finish'); }
   if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && state.mode === 'drawing') { e.preventDefault(); action('undo'); }
 });
 function dismissSearch() {

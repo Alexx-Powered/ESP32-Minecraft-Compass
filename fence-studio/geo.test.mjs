@@ -272,27 +272,42 @@ test('StudioMap falls back to the OSM policy URL, preserves geometry, and places
   assert.deepEqual(controller.centerPoint(),[116.2,40.1]);
   assert.equal(leaflet.map.zoom,18);
   controller.locate(116.7,40.4,18);
-  assert.equal(states.at(-1).mode,'placing-target');
-  controller.cancel();
+  assert.equal(states.at(-1).tool,'target');
+  assert.equal(controller.cancel(),false);
   assert.deepEqual(states.at(-1).target,[116.3414,39.9802]);
   leaflet.map.fire('click',{latlng:{lng:116.71,lat:40.41}});
   assert.deepEqual(states.at(-1).target,[116.71,40.41]);
   assert.equal(states.at(-1).mode,'idle');
 
+  controller.selectTool('fence');
+  leaflet.map.fire('click',{latlng:{lng:116.77,lat:40.44}});
+  assert.deepEqual(states.at(-1).target,[116.71,40.41]);
+  assert.deepEqual(states.at(-1).points,source);
   controller.draw();
   leaflet.map.fire('click',{latlng:{lng:116.73,lat:40.42}});
+  controller.selectTool('target');
+  controller.selectTool('fence');
+  assert.equal(states.at(-1).mode,'drawing');
+  assert.deepEqual(states.at(-1).points,[[116.73,40.42]]);
   assert.deepEqual(states.at(-1).target,[116.71,40.41]);
   assert.equal(controller.committedLayer.layers.length > 0, true);
   assert.equal(controller.cancel(), true);
   assert.deepEqual(states.at(-1).points, source);
   assert.deepEqual(states.at(-1).target, [116.71, 40.41]);
   controller.edit();
+  controller.moveVertex(0,[116.321,40.003]);
+  controller.selectTool('target');
   leaflet.map.fire('click',{latlng:{lng:116.74,lat:40.43}});
-  assert.deepEqual(states.at(-1).target,[116.71,40.41]);
+  controller.selectTool('fence');
+  assert.equal(states.at(-1).mode,'editing');
+  assert.deepEqual(states.at(-1).points[0],[116.321,40.003]);
+  assert.equal(controller.undo(),true);
   controller.cancel();
+  assert.deepEqual(states.at(-1).points,source);
+  assert.deepEqual(states.at(-1).target,[116.74,40.43]);
 
   assert.equal(controller.fit('target'), true);
-  assert.deepEqual(controller.centerPoint(), [116.71, 40.41]);
+  assert.deepEqual(controller.centerPoint(), [116.74, 40.43]);
   assert.equal(controller.locate(116.5, 40, 14), true);
   assert.deepEqual(controller.centerPoint(), [116.5, 40]);
 

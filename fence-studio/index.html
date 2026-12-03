@@ -37,12 +37,12 @@
     <div class="export"><div id="format-row"><label for="format">导出格式</label><select id="format"><option value="device">指南针 · WGS84</option><option value="general">通用 GeoJSON · WGS84</option><option value="legacy">高德回放 · GCJ-02</option></select></div>
       <p id="export-hint"></p><div class="row"><button id="copy" class="solid"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>复制 GeoJSON</button><button id="preview">预览</button></div></div>
   </section>
+  <div class="dock" id="dock" role="group" aria-label="地图模式">
+    <button id="fence-tab" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-draw"/></svg>围栏</button>
+    <button id="target-tab" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-target"/></svg>目标点</button>
+  </div>
   <div class="work-bottom">
     <div id="message" role="status" aria-live="polite"></div>
-    <div class="dock" id="dock" role="group" aria-label="地图工具">
-      <button id="fence-tab" class="dock-main"><svg class="i" aria-hidden="true"><use href="#i-draw"/></svg><span>绘制围栏</span></button>
-      <button id="target-tab"><svg class="i" aria-hidden="true"><use href="#i-target"/></svg><span>放置目标点</span></button>
-    </div>
     <div id="active" class="active-dock" hidden>
       <div class="mode-head"><span class="ink-dot"></span><strong id="mode-label"></strong><span id="hint"></span></div>
       <div class="active-actions"><button id="finish" class="dock-main"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>完成</button><button id="use-center"><svg class="i" aria-hidden="true"><use href="#i-center"/></svg>取中心</button>
@@ -51,7 +51,7 @@
     </div>
   </div>
 </main>
-<dialog id="help-dialog"><h2>把地图上的位置带进指南针</h2><ol><li>搜索地点或输入「经度, 纬度」。</li><li>点「绘制围栏」，沿边界逐点圈选后完成。要设置目标点，点「放置目标点」，拖动地图找到目的地，再轻点该处。再次轻点地图上的新位置，目标点就会移到那里。</li><li>复制 GeoJSON，连接指南针 Wi-Fi，在设备配置页粘贴并应用。</li></ol><p>指南针支持 3–16 个顶点。绘制时用 Ctrl / ⌘ + Z 撤销、Enter 完成、Esc 取消。刷新前请复制数据。</p><form method="dialog"><button class="solid">知道了</button></form></dialog>
+<dialog id="help-dialog"><h2>把地图上的位置带进指南针</h2><ol><li>搜索地点或输入「经度, 纬度」。</li><li>选择「围栏」，沿边界逐点圈选后完成。选择「目标点」，点地图放置，再点新位置即可移动。底部高亮显示当前模式，切回「围栏」可继续之前的草稿。</li><li>复制 GeoJSON，连接指南针 Wi-Fi，在设备配置页粘贴并应用。</li></ol><p>指南针支持 3–16 个顶点。绘制时用 Ctrl / ⌘ + Z 撤销、Enter 完成、Esc 取消。刷新前请复制数据。</p><form method="dialog"><button class="solid">知道了</button></form></dialog>
 <dialog id="json-dialog" aria-labelledby="json-title"><h2 id="json-title">GeoJSON 数据</h2><p>可全选下方内容手动复制。</p><textarea id="json-text" aria-label="GeoJSON" readonly spellcheck="false"></textarea><form method="dialog"><button>关闭</button></form></dialog>
 <dialog id="clear-dialog" aria-labelledby="clear-title"><h2 id="clear-title"></h2><p>如需保留，请先复制 GeoJSON。</p><form method="dialog" class="row"><button value="cancel" autofocus>保留</button><button value="clear">确认清除</button></form></dialog>
 <noscript>请启用 JavaScript 以使用地图工具。</noscript>
